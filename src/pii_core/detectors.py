@@ -325,14 +325,18 @@ def _scan_delimited(text: str, delimiter: str) -> list[Finding]:
     candidates it is data (headerless file), not a header.
 
     A quoted cell can span lines, so each finding gets the physical line it
-    is on, not the line its record ends on."""
+    is on, not the line its record ends on. Blank lines before the header are
+    skipped, so they don't take its place."""
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     findings: list[Finding] = []
     header: list[str] | None = None
     record_end = 0
-    for idx, row in enumerate(reader):
+    first_row = True
+    for row in reader:
         lineno = record_end + 1  # the line this record starts on
         record_end = reader.line_num
+        if not any(cell.strip() for cell in row):
+            continue  # a blank line holds nothing to scan
         row_findings: list[Finding] = []
         for col, cell in enumerate(row):
             if cell and _HAS_DIGIT.search(cell):
@@ -342,9 +346,11 @@ def _scan_delimited(text: str, delimiter: str) -> list[Finding]:
                     for f in _scan_segment(cell, lineno, colname)
                 )
             lineno += _breaks(cell)
-        if idx == 0 and not row_findings:
-            header = [h.strip() for h in row]
-            continue
+        if first_row:
+            first_row = False
+            if not row_findings:
+                header = [h.strip() for h in row]
+                continue
         findings.extend(row_findings)
     return findings
 

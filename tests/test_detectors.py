@@ -329,3 +329,20 @@ def test_phone_words_inside_other_words_are_not_context(word, rng):
     mobile = synthetic.mobile(rng)
     assert kinds(scan_text(f'{{"{word}": "{mobile}"}}')) == []
     assert kinds(scan_text(f"id,{word}\n1,{mobile}\n", "csv")) == []
+
+
+@pytest.mark.parametrize("lead", ["\n", "\r\n", "\n\n", ",,\n", " \n"])
+def test_blank_lines_before_a_csv_header_keep_its_context(lead, rng):
+    # A leading blank line used to become the "header", so the real header
+    # was read as data and the mobile column gave no context.
+    mobile = synthetic.mobile(rng)
+    text = f"{lead}name,mobile\nA,{mobile}\n"
+    (f,) = scan_text(text, "csv")
+    assert (f.kind, f.validated, f.column) == ("mobile", True, "mobile")
+    assert f.line == text.count("\n")
+
+
+def test_blank_lines_between_csv_rows_are_skipped(valid_aadhaar):
+    text = f"name,aadhaar\n\nA,{valid_aadhaar}\n\n"
+    (f,) = scan_text(text, "csv")
+    assert (f.line, f.column, f.validated) == (3, "aadhaar", True)
