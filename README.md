@@ -90,7 +90,7 @@ Every run goes through the same seven steps:
 | 4 | **Validate each candidate** | Each candidate must pass the rules in [What counts as PII](#what-counts-as-pii). Failures are kept as *rejected* (visible with `--show-rejected`) but never block. |
 | 5 | **Resolve overlaps** | One piece of text gives at most one finding. A validated match beats a rejected one, then Aadhaar > PAN > IFSC > mobile. For example, 12 digits starting with `91` are reported once, as an Aadhaar or as a phone number, never both. |
 | 6 | **Apply reviewed exceptions** | A line containing `pii-scan:allow`, a value whose fingerprint is in `.pii-allowlist`, or a file matching a `path:` glob there is not blocked. |
-| 7 | **Report and exit** | Prints masked values only, then exits `1` if anything was confirmed, `0` if not (`2` for a usage error). A git hook that exits non-zero aborts the commit. |
+| 7 | **Report and exit** | Prints masked values only, then exits `1` if anything was confirmed, `0` if not, and `2` if the scan couldn't run (bad arguments, a git failure or a malformed allowlist). A git hook that exits non-zero aborts the commit. |
 
 ![Every match must prove itself: Aadhaar by Verhoeff checksum, PAN by holder type, mobile by +91 or a phone label](docs/images/film-validation.jpg)
 
@@ -245,9 +245,9 @@ pii-scan --fingerprint "<v>"   # sha256 line for .pii-allowlist
 |---|---|
 | `0` | Nothing confirmed. Safe to commit or ship. |
 | `1` | Confirmed PII found. The commit or build should stop. |
-| `2` | Usage error: bad arguments, or nothing to scan. |
+| `2` | The scan couldn't run: bad arguments, nothing to scan, git failed (for example `--staged` outside a repo) or `.pii-allowlist` has a malformed line. |
 
-If git itself fails (for example `--staged` outside a repo) or `.pii-allowlist` has a malformed line, `pii-scan` prints the error and exits `1`. A broken setup blocks rather than letting a commit through.
+`2` is non-zero too, so a broken setup blocks the commit rather than letting it through. CI can tell it apart from `1` (PII found).
 
 In text mode, findings go to stdout and the summary and help text go to stderr.
 

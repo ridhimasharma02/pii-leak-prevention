@@ -67,8 +67,10 @@ def test_allowlist_fingerprint_and_path(repo, capsys, valid_aadhaar, rng):
 def test_allowlist_rejects_garbage(repo, capsys):
     (repo / ".pii-allowlist").write_text("1234\n")
     (repo / "a.txt").write_text("x\n")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as e:
         cli.main(["."])
+    assert e.value.code == 2
+    assert ".pii-allowlist:1: expected" in capsys.readouterr().err
 
 
 def test_fail_on_filters_kinds(repo, capsys, rng):
@@ -245,3 +247,18 @@ def test_allowlist_saved_with_a_byte_order_mark(repo, capsys, valid_aadhaar):
     (repo / ".pii-allowlist").write_bytes(b"\xef\xbb\xbfpath:vendor/*\n")
     code, _, err = run(capsys, ".")
     assert code == 0, err
+
+
+@needs_git
+def test_staged_outside_a_git_repo_is_exit_2(repo, capsys, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo.parent))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--staged"])
+    assert e.value.code == 2
+    assert "pii-scan: git diff" in capsys.readouterr().err
+
+
+def test_fingerprint_without_a_candidate_is_exit_2(repo, capsys):
+    code, out, err = run(capsys, "--fingerprint", "hello")
+    assert (code, out) == (2, "")
+    assert "no Aadhaar/PAN/mobile/IFSC candidate" in err

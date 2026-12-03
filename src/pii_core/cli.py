@@ -26,7 +26,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NoReturn
 
 from .detectors import DEFAULT_TRIGGER_KINDS, KINDS, Finding, decode, detect_format, scan_text, split_lines
 
@@ -37,6 +37,13 @@ SKIP_DIRS = {
 SUPPRESS_MARKER = "pii-scan:allow"
 DEFAULT_ALLOWLIST = ".pii-allowlist"
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _fail(message: str) -> NoReturn:
+    """The scan couldn't run. Exit 2, as documented, so CI can tell a broken
+    setup apart from PII found (1). Both are non-zero, so both block."""
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
 
 
 @dataclass
@@ -59,7 +66,7 @@ class Allowlist:
             elif line.startswith("sha256:"):
                 al.fingerprints.add(line[7:].strip().lower())
             else:
-                raise SystemExit(f"{path}:{n}: expected 'path:<glob>' or 'sha256:<hex>', got {line!r}")
+                _fail(f"pii-scan: {path}:{n}: expected 'path:<glob>' or 'sha256:<hex>', got {line!r}")
         return al
 
     def skips(self, rel_path: str) -> bool:
@@ -88,9 +95,9 @@ def _git(*args: str) -> bytes:
     try:
         return subprocess.run(["git", *args], check=True, capture_output=True).stdout
     except FileNotFoundError:
-        raise SystemExit("pii-scan: git not found")
+        _fail("pii-scan: git not found")
     except subprocess.CalledProcessError as e:
-        raise SystemExit(f"pii-scan: git {' '.join(args)} failed: {e.stderr.decode(errors='replace').strip()}")
+        _fail(f"pii-scan: git {' '.join(args)} failed: {e.stderr.decode(errors='replace').strip()}")
 
 
 def _split_z(out: bytes) -> list[str]:
