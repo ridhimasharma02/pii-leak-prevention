@@ -238,3 +238,18 @@ def test_csv_finding_reports_its_physical_line(valid_aadhaar):
     text = f'name,aadhaar,note\nA,{valid_aadhaar},"first\nsecond"\nB,x,y\n'
     (f,) = scan_text(text, "csv")
     assert (f.line, f.column) == (2, "aadhaar")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-32"])
+def test_utf16_and_utf32_text_is_scanned(valid_aadhaar, encoding):
+    # Excel's "Unicode Text" export is UTF-16 with a byte-order mark. It is
+    # full of NUL bytes, so it used to be skipped as binary.
+    text = f"name\taadhaar\nA\t{valid_aadhaar}\n"
+    data = ("﻿" + text).encode(encoding) if encoding.endswith("-be") else text.encode(encoding)
+    res = scan_bytes(data, filename="export.txt")
+    assert res is not None
+    assert [(f.kind, f.line) for f in res.confirmed()] == [("aadhaar", 2)]
+
+
+def test_nul_bytes_without_a_bom_are_still_binary(valid_aadhaar):
+    assert scan_bytes(valid_aadhaar.encode("utf-16-le")) is None

@@ -221,8 +221,24 @@ def detect_format(filename: str | None = None, content_type: str | None = None) 
     return "text"
 
 
+# UTF-32 first: its little-endian mark starts with the UTF-16 one.
+_UNICODE_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\x00\x00\xfe\xff", "utf-32-be"),
+    (b"\xff\xfe", "utf-16-le"),
+    (b"\xfe\xff", "utf-16-be"),
+)
+
+
 def decode(data: bytes) -> str | None:
-    """Return text, or None if the payload looks binary (NUL bytes)."""
+    """Return text, or None if the payload looks binary (NUL bytes).
+
+    UTF-16 and UTF-32 text is full of NUL bytes, so it is recognised by its
+    byte-order mark first. Excel's "Unicode Text" export and many Windows
+    tools write UTF-16; treating it as binary let PII through unscanned."""
+    for bom, encoding in _UNICODE_BOMS:
+        if data.startswith(bom):
+            return data[len(bom):].decode(encoding, errors="replace")
     if b"\x00" in data[:_BINARY_SNIFF_BYTES]:
         return None
     return data.decode("utf-8-sig", errors="replace")
