@@ -125,7 +125,7 @@ make demo-gate   # live commit-gate demo: 8 commits, checks each result
 | Command | What it does |
 |---|---|
 | `make venv` | Creates `.venv` and installs the package in editable mode with the dev extras. |
-| `make test` | Runs the test suite (100 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
+| `make test` | Runs the test suite (129 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
 | `make demo-gate` | Live commit-gate demo in a throwaway git repo (8 cases). Exits 0 only if all 8 behave as expected. |
 | `make demo` | Generates synthetic data in `demo/out/` and scans it: `customers.csv` blocks, `invoices.csv` passes. |
 | `make scan` | This repo's own source must pass its own gate. |
@@ -393,7 +393,7 @@ tests/                 Verhoeff properties, detectors, CLI (incl. a real git sta
 
 ```bash
 make venv    # once
-make test    # 100 tests
+make test    # 129 tests
 make scan    # the repo's own source must pass its own gate
 make demo-gate
 ```
