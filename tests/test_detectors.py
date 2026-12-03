@@ -281,3 +281,11 @@ def test_hex_digests_are_not_pii():
 def test_digits_glued_to_other_text_are_still_found(valid_aadhaar):
     for text in (f"UID{valid_aadhaar}", f"0x{valid_aadhaar}", f"id={valid_aadhaar}ab"):
         assert kinds(scan_text(text)) == [("aadhaar", "verhoeff-ok")], text
+
+
+def test_csv_field_too_big_for_the_csv_module_falls_back_to_lines(valid_aadhaar):
+    # csv's default field limit is 131072 characters; past it csv.Error is
+    # raised and the file is scanned line by line instead of being skipped.
+    text = "name,notes\n" + "A," + "x" * 200_000 + "\n" + f"B,{valid_aadhaar}\n"
+    findings = scan_text(text, "csv")
+    assert [(f.kind, f.line, f.validated) for f in findings] == [("aadhaar", 3, True)]

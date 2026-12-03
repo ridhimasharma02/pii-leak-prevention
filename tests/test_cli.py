@@ -262,3 +262,33 @@ def test_fingerprint_without_a_candidate_is_exit_2(repo, capsys):
     code, out, err = run(capsys, "--fingerprint", "hello")
     assert (code, out) == (2, "")
     assert "no Aadhaar/PAN/mobile/IFSC candidate" in err
+
+
+def test_fail_on_ifsc_turns_ifsc_into_a_trigger(repo, capsys, rng):
+    (repo / "a.txt").write_text(f"ifsc {synthetic.ifsc(rng)}\n")
+    assert run(capsys, "a.txt")[0] == 0  # reported kind, but not a default trigger
+    code, out, _ = run(capsys, "a.txt", "--fail-on", "ifsc")
+    assert code == 1
+    assert "a.txt:1: ifsc" in out
+
+
+@pytest.mark.parametrize("value", ["aadhar", "", "pan,email"])
+def test_fail_on_rejects_unknown_kinds(repo, capsys, value):
+    (repo / "a.txt").write_text("x\n")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["a.txt", "--fail-on", value])
+    assert e.value.code == 2
+    assert "kinds must be a subset of" in capsys.readouterr().err
+
+
+def test_json_lists_skipped_and_truncated_files(repo, capsys, valid_aadhaar):
+    (repo / "a.bin").write_bytes(b"\x00\x01" + valid_aadhaar.encode())
+    (repo / "big.txt").write_text("x" * 64 + "\n")
+    code, out, _ = run(capsys, "a.bin", "big.txt", "--format", "json", "--max-bytes", "16")
+    data = json.loads(out)
+    assert code == 0
+    assert data["skipped_binary"] == ["a.bin"]
+    assert data["truncated"] == ["big.txt"]
+    assert data["files_scanned"] == 1
+    assert data["blocked"] == data["rejected"] == []
+    assert valid_aadhaar not in out
