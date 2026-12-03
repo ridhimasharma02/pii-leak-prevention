@@ -26,9 +26,9 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NoReturn
 
-from .detectors import DEFAULT_TRIGGER_KINDS, KINDS, Finding, decode, detect_format, scan_text
+from .detectors import DEFAULT_TRIGGER_KINDS, KINDS, Finding, decode, detect_format, scan_text, split_lines
 
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
@@ -37,6 +37,13 @@ SKIP_DIRS = {
 SUPPRESS_MARKER = "pii-scan:allow"
 DEFAULT_ALLOWLIST = ".pii-allowlist"
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _fail(message: str) -> NoReturn:
+    """The scan couldn't run. Exit 2, as documented, so CI can tell a broken
+    setup apart from PII found (1). Both are non-zero, so both block."""
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
 
 
 @dataclass
@@ -49,7 +56,8 @@ class Allowlist:
         al = cls()
         if path is None or not path.is_file():
             return al
-        for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        # utf-8-sig: Windows Notepad saves a byte-order mark by default.
+        for n, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
             line = raw.split("#", 1)[0].strip()
             if not line:
                 continue
@@ -58,7 +66,7 @@ class Allowlist:
             elif line.startswith("sha256:"):
                 al.fingerprints.add(line[7:].strip().lower())
             else:
-                raise SystemExit(f"{path}:{n}: expected 'path:<glob>' or 'sha256:<hex>', got {line!r}")
+                _fail(f"pii-scan: {path}:{n}: expected 'path:<glob>' or 'sha256:<hex>', got {line!r}")
         return al
 
     def skips(self, rel_path: str) -> bool:
@@ -87,20 +95,50 @@ def _git(*args: str) -> bytes:
     try:
         return subprocess.run(["git", *args], check=True, capture_output=True).stdout
     except FileNotFoundError:
-        raise SystemExit("pii-scan: git not found")
+        _fail("pii-scan: git not found")
     except subprocess.CalledProcessError as e:
-        raise SystemExit(f"pii-scan: git {' '.join(args)} failed: {e.stderr.decode(errors='replace').strip()}")
+        _fail(f"pii-scan: git {' '.join(args)} failed: {e.stderr.decode(errors='replace').strip()}")
 
 
 def _split_z(out: bytes) -> list[str]:
     return [p.decode("utf-8", errors="surrogateescape") for p in out.split(b"\0") if p]
 
 
+_GITLINK_MODE = "160000"  # a submodule: the commit it points to lives in another repo
+
+
+def _display(path: str) -> str:
+    """File names from the filesystem or git keep bytes that aren't valid
+    UTF-8 as surrogate escapes, which crash print(). Show them as \\xNN."""
+    try:
+        return path.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    except UnicodeEncodeError:
+        return path.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def staged_sources() -> Iterator[Source]:
     """Read staged content from the index (not the working tree), so a plain
-    git hook scans exactly what's about to be committed."""
-    for path in _split_z(_git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")):
-        yield path, (lambda p=path: _git("show", f":{p}"))
+    git hook scans exactly what's about to be committed.
+
+    Blobs are read by object id rather than by `:<path>`, so a file named like
+    git revision syntax (`1:notes.txt`) can't be misread. Submodule entries
+    are skipped: they have no content in this repository."""
+    fields = _git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMRT").split(b"\0")
+    i = 0
+    while i < len(fields):
+        meta = fields[i]
+        if not meta.startswith(b":"):
+            i += 1
+            continue
+        # :<old mode> <new mode> <old id> <new id> <status>, then the path
+        # (renames and copies list the old path first, then the new one).
+        _, new_mode, _, new_id, status = meta[1:].decode("ascii").split()
+        n_paths = 2 if status[0] in "RC" else 1
+        path = fields[i + n_paths].decode("utf-8", errors="surrogateescape")
+        i += 1 + n_paths
+        if new_mode == _GITLINK_MODE or not new_id.strip("0"):
+            continue
+        yield path, (lambda oid=new_id: _git("cat-file", "blob", oid))
 
 
 def tracked_sources() -> Iterator[Source]:
@@ -121,7 +159,7 @@ def path_sources(paths: list[str]) -> Iterator[Source]:
                     fp = Path(dirpath) / name
                     yield str(fp), (lambda f=fp: f.read_bytes())
         else:
-            print(f"pii-scan: warning: {p} not found, skipping", file=sys.stderr)
+            print(f"pii-scan: warning: {_display(p)} not found, skipping", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -138,13 +176,13 @@ def scan_sources(
 ) -> Report:
     report = Report()
     for path, load in sources:
-        rel = path.replace(os.sep, "/")
+        rel = _display(path.replace(os.sep, "/"))
         if allowlist.skips(rel):
             continue
         try:
             data = load()
         except OSError as e:
-            print(f"pii-scan: warning: cannot read {path}: {e}", file=sys.stderr)
+            print(f"pii-scan: warning: cannot read {rel}: {e}", file=sys.stderr)
             continue
         if len(data) > max_bytes:
             report.truncated.append(rel)
@@ -154,7 +192,7 @@ def scan_sources(
             report.skipped_binary.append(rel)
             continue
         report.files_scanned += 1
-        suppressed = {i for i, line in enumerate(text.splitlines(), start=1) if SUPPRESS_MARKER in line}
+        suppressed = {i for i, line in enumerate(split_lines(text), start=1) if SUPPRESS_MARKER in line}
         for f in scan_text(text, detect_format(path)):
             if f.kind not in fail_on:
                 continue
@@ -239,6 +277,18 @@ def _kinds(value: str) -> frozenset[str]:
     return kinds
 
 
+def _positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from None
+    if n <= 0:
+        # 0 would scan nothing and a negative value would drop the end of
+        # every file, both while reporting the files as scanned.
+        raise argparse.ArgumentTypeError("must be a positive number of bytes")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pii-scan",
@@ -256,7 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TRIGGER_KINDS,
         help="comma-separated kinds that fail the scan (default aadhaar,pan,mobile)",
     )
-    p.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="per-file scan limit")
+    p.add_argument("--max-bytes", type=_positive_int, default=DEFAULT_MAX_BYTES, help="per-file scan limit")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.add_argument("--show-rejected", action="store_true", help="also list candidates rejected by validation")
     return p

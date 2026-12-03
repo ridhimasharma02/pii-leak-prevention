@@ -67,8 +67,10 @@ def test_allowlist_fingerprint_and_path(repo, capsys, valid_aadhaar, rng):
 def test_allowlist_rejects_garbage(repo, capsys):
     (repo / ".pii-allowlist").write_text("1234\n")
     (repo / "a.txt").write_text("x\n")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as e:
         cli.main(["."])
+    assert e.value.code == 2
+    assert ".pii-allowlist:1: expected" in capsys.readouterr().err
 
 
 def test_fail_on_filters_kinds(repo, capsys, rng):
@@ -101,7 +103,34 @@ def test_no_args_is_usage_error(repo, capsys):
     assert run(capsys)[0] == 2
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+
+
+@pytest.fixture
+def git(repo):
+    """Run git in the test repo with no user/system config. Returns stdout."""
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+
+    def g(*args, stdin: bytes | None = None) -> bytes:
+        return subprocess.run(["git", *args], check=True, capture_output=True, env=env, input=stdin).stdout
+
+    g("init", "-q")
+    return g
+
+
+def stage_blob(git, path: bytes, content: bytes, mode: str = "100644") -> None:
+    """Put `content` in the index at `path` without touching the working tree."""
+    oid = git("hash-object", "-w", "--stdin", stdin=content).strip()
+    git("update-index", "--add", "--cacheinfo", b"%s,%s,%s" % (mode.encode(), oid, path))
+
+
+@needs_git
 def test_staged_reads_index_not_worktree(repo, capsys, valid_aadhaar):
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     g = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, env=env)  # noqa: E731
@@ -114,3 +143,152 @@ def test_staged_reads_index_not_worktree(repo, capsys, valid_aadhaar):
     g("add", "seed.csv")
     assert run(capsys, "--staged")[0] == 0
     assert run(capsys, "--all")[0] == 0
+
+
+@needs_git
+def test_staged_skips_submodules(repo, capsys, git):
+    # A gitlink entry, as `git submodule add` creates. Its commit isn't in this
+    # repo, so there is nothing to read; it used to crash the hook.
+    git("update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",vendor/lib")
+    stage_blob(git, b"README.md", b"hello\n")
+    code, _, err = run(capsys, "--staged")
+    assert code == 0, err
+    assert "1 file(s) scanned" in err
+
+
+@needs_git
+def test_staged_file_named_like_a_revision(repo, capsys, git, valid_aadhaar):
+    # `git show :1:x` would mean "stage 1 of x"; blobs must be read by id.
+    stage_blob(git, b"1:x", f"aadhaar {valid_aadhaar}\n".encode())
+    stage_blob(git, b"x", b"clean\n")
+    code, out, err = run(capsys, "--staged")
+    assert code == 1, err
+    assert out.startswith("1:x:1: aadhaar")
+
+
+@needs_git
+def test_staged_rename_scans_the_new_path(repo, capsys, git, valid_aadhaar):
+    body = "".join(f"line {i}\n" for i in range(40))
+    (repo / "old.txt").write_text(body)
+    git("add", "old.txt")
+    git("commit", "-qm", "base")
+    git("mv", "old.txt", "new.txt")
+    (repo / "new.txt").write_text(body + f"aadhaar {valid_aadhaar}\n")
+    git("add", "new.txt")
+    assert b"R" in git("diff", "--cached", "--name-status")
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert out.startswith("new.txt:41: aadhaar")
+
+
+@needs_git
+def test_staged_type_change_is_scanned(repo, capsys, git, valid_aadhaar):
+    # A symlink replaced by a regular file shows up as a type change (T), not
+    # a modification (M). It used to be skipped, so PII could get through.
+    stage_blob(git, b"config", b"config.example", mode="120000")
+    git("commit", "-qm", "symlink")
+    stage_blob(git, b"config", f"aadhaar {valid_aadhaar}\n".encode())
+    assert git("diff", "--cached", "--name-status").startswith(b"T")
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert out.startswith("config:1: aadhaar")
+
+
+@needs_git
+def test_file_name_that_is_not_utf8(repo, capsys, git, valid_aadhaar):
+    # Linux allows any bytes in a file name. Printing one used to raise
+    # UnicodeEncodeError, so the hook crashed instead of reporting.
+    stage_blob(git, b"bad\xff.txt", f"aadhaar {valid_aadhaar}\n".encode())
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert out.startswith("bad\\xff.txt:1: aadhaar")
+    code, out, _ = run(capsys, "--staged", "--format", "json")
+    assert json.loads(out)["blocked"][0]["path"] == "bad\\xff.txt"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "ten"])
+def test_max_bytes_must_be_positive(repo, capsys, value):
+    # 0 used to scan nothing and -1 dropped each file's last byte, while
+    # still reporting the files as scanned and exiting 0.
+    (repo / "a.txt").write_text("x\n")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["a.txt", "--max-bytes", value])
+    assert e.value.code == 2
+
+
+def test_max_bytes_truncates_and_warns(repo, capsys, valid_aadhaar):
+    (repo / "a.txt").write_text("x" * 100 + f" {valid_aadhaar}\n")
+    code, _, err = run(capsys, "a.txt", "--max-bytes", "50")
+    assert code == 0
+    assert "a.txt larger than limit" in err
+    code, out, _ = run(capsys, "a.txt", "--max-bytes", "50", "--format", "json")
+    assert json.loads(out)["truncated"] == ["a.txt"]
+
+
+@pytest.mark.parametrize(
+    "csv_text",
+    [
+        # marker on the PII's line, with a quoted note that continues below
+        'name,aadhaar,note\nA,{a},"pii-scan:allow reviewed\nsecond line"\n',
+        # a form feed earlier in the file
+        "name,aadhaar,note\nx\x0cy,1,z\nA,{a},pii-scan:allow\n",
+    ],
+)
+def test_allow_marker_matches_the_reported_line(repo, capsys, valid_aadhaar, csv_text):
+    (repo / "seed.csv").write_text(csv_text.format(a=valid_aadhaar), newline="")
+    code, _, err = run(capsys, "seed.csv")
+    assert code == 0, err
+    assert "1 allowlisted" in err
+
+
+def test_allowlist_saved_with_a_byte_order_mark(repo, capsys, valid_aadhaar):
+    (repo / "vendor").mkdir()
+    (repo / "vendor" / "a.txt").write_text(f"{valid_aadhaar}\n")
+    (repo / ".pii-allowlist").write_bytes(b"\xef\xbb\xbfpath:vendor/*\n")
+    code, _, err = run(capsys, ".")
+    assert code == 0, err
+
+
+@needs_git
+def test_staged_outside_a_git_repo_is_exit_2(repo, capsys, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo.parent))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--staged"])
+    assert e.value.code == 2
+    assert "pii-scan: git diff" in capsys.readouterr().err
+
+
+def test_fingerprint_without_a_candidate_is_exit_2(repo, capsys):
+    code, out, err = run(capsys, "--fingerprint", "hello")
+    assert (code, out) == (2, "")
+    assert "no Aadhaar/PAN/mobile/IFSC candidate" in err
+
+
+def test_fail_on_ifsc_turns_ifsc_into_a_trigger(repo, capsys, rng):
+    (repo / "a.txt").write_text(f"ifsc {synthetic.ifsc(rng)}\n")
+    assert run(capsys, "a.txt")[0] == 0  # reported kind, but not a default trigger
+    code, out, _ = run(capsys, "a.txt", "--fail-on", "ifsc")
+    assert code == 1
+    assert "a.txt:1: ifsc" in out
+
+
+@pytest.mark.parametrize("value", ["aadhar", "", "pan,email"])
+def test_fail_on_rejects_unknown_kinds(repo, capsys, value):
+    (repo / "a.txt").write_text("x\n")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["a.txt", "--fail-on", value])
+    assert e.value.code == 2
+    assert "kinds must be a subset of" in capsys.readouterr().err
+
+
+def test_json_lists_skipped_and_truncated_files(repo, capsys, valid_aadhaar):
+    (repo / "a.bin").write_bytes(b"\x00\x01" + valid_aadhaar.encode())
+    (repo / "big.txt").write_text("x" * 64 + "\n")
+    code, out, _ = run(capsys, "a.bin", "big.txt", "--format", "json", "--max-bytes", "16")
+    data = json.loads(out)
+    assert code == 0
+    assert data["skipped_binary"] == ["a.bin"]
+    assert data["truncated"] == ["big.txt"]
+    assert data["files_scanned"] == 1
+    assert data["blocked"] == data["rejected"] == []
+    assert valid_aadhaar not in out

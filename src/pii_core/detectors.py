@@ -26,7 +26,7 @@ import hashlib
 import io
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable
 
 from . import verhoeff
@@ -133,6 +133,31 @@ class ScanResult:
 # Candidate extraction
 # --------------------------------------------------------------------------- #
 
+_ALNUM = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_HEX = frozenset("0123456789abcdefABCDEF")
+_MIN_DIGEST_LEN = 16
+
+
+def _inside_hex_digest(seg: str, start: int, end: int) -> bool:
+    """True if the match is part of a longer token made only of hex digits,
+    with at least one letter a-f: a sha256, md5 or git SHA. Aadhaar and phone
+    numbers are never written that way, but about 1 in 300 sha256 strings
+    holds a run of digits that passes the checks (lockfiles are full of them)."""
+    left = start
+    while left > 0 and seg[left - 1] in _ALNUM:
+        left -= 1
+    right = end
+    while right < len(seg) and seg[right] in _ALNUM:
+        right += 1
+    token = seg[left:right]
+    return (
+        (left, right) != (start, end)
+        and len(token) >= _MIN_DIGEST_LEN
+        and all(c in _HEX for c in token)
+        and not token.isdigit()
+    )
+
+
 # (start, end, kind, normalised_value, validated, reason)
 _Cand = tuple[int, int, str, str, bool, str]
 
@@ -141,6 +166,8 @@ def _candidates(seg: str, header: str | None) -> list[_Cand]:
     out: list[_Cand] = []
 
     for m in _AADHAAR_RE.finditer(seg):
+        if _inside_hex_digest(seg, m.start(), m.end()):
+            continue
         sep = m.group(2)
         if sep:
             # Grouped match that's really part of a longer grouped number,
@@ -168,6 +195,8 @@ def _candidates(seg: str, header: str | None) -> list[_Cand]:
         out.append((m.start(), m.end(), IFSC, m.group(0).upper(), True, "ifsc-structure-ok"))
 
     for m in _MOBILE_RE.finditer(seg):
+        if _inside_hex_digest(seg, m.start(), m.end()):
+            continue
         prefix = m.group(1)
         number = m.group(2) + m.group(3)
         if prefix in _MOBILE_STRONG_PREFIXES:
@@ -221,36 +250,77 @@ def detect_format(filename: str | None = None, content_type: str | None = None) 
     return "text"
 
 
+# UTF-32 first: its little-endian mark starts with the UTF-16 one.
+_UNICODE_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\x00\x00\xfe\xff", "utf-32-be"),
+    (b"\xff\xfe", "utf-16-le"),
+    (b"\xfe\xff", "utf-16-be"),
+)
+
+
 def decode(data: bytes) -> str | None:
-    """Return text, or None if the payload looks binary (NUL bytes)."""
+    """Return text, or None if the payload looks binary (NUL bytes).
+
+    UTF-16 and UTF-32 text is full of NUL bytes, so it is recognised by its
+    byte-order mark first. Excel's "Unicode Text" export and many Windows
+    tools write UTF-16; treating it as binary let PII through unscanned."""
+    for bom, encoding in _UNICODE_BOMS:
+        if data.startswith(bom):
+            return data[len(bom):].decode(encoding, errors="replace")
     if b"\x00" in data[:_BINARY_SNIFF_BYTES]:
         return None
     return data.decode("utf-8-sig", errors="replace")
 
 
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+def split_lines(text: str) -> list[str]:
+    """Split on \\n, \\r\\n and \\r only, the way editors, git and the csv
+    module count lines. str.splitlines() also breaks on form feeds, vertical
+    tabs and Unicode separators, which shifts every line number after them."""
+    lines = _LINE_BREAK.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _scan_lines(text: str) -> list[Finding]:
     findings: list[Finding] = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(split_lines(text), start=1):
         if _HAS_DIGIT.search(line):
             findings.extend(_scan_segment(line, lineno, None))
     return findings
 
 
+def _breaks(s: str) -> int:
+    return len(_LINE_BREAK.findall(s))
+
+
 def _scan_delimited(text: str, delimiter: str) -> list[Finding]:
     """Scan cell by cell so the column header acts as keyword context
     (a 'mobile' column makes a bare 10-digit number a phone). If the first row contains PII
-    candidates it is data (headerless file), not a header."""
+    candidates it is data (headerless file), not a header.
+
+    A quoted cell can span lines, so each finding gets the physical line it
+    is on, not the line its record ends on."""
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     findings: list[Finding] = []
     header: list[str] | None = None
+    record_end = 0
     for idx, row in enumerate(reader):
-        lineno = reader.line_num
+        lineno = record_end + 1  # the line this record starts on
+        record_end = reader.line_num
         row_findings: list[Finding] = []
         for col, cell in enumerate(row):
-            if not cell or not _HAS_DIGIT.search(cell):
-                continue
-            colname = header[col] if header is not None and col < len(header) else None
-            row_findings.extend(_scan_segment(cell, lineno, colname))
+            if cell and _HAS_DIGIT.search(cell):
+                colname = header[col] if header is not None and col < len(header) else None
+                row_findings.extend(
+                    replace(f, line=lineno + _breaks(cell[: f.start]))
+                    for f in _scan_segment(cell, lineno, colname)
+                )
+            lineno += _breaks(cell)
         if idx == 0 and not row_findings:
             header = [h.strip() for h in row]
             continue

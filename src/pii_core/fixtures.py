@@ -25,7 +25,13 @@ from .synthetic import aadhaar_lookalike
 
 
 def safe_aadhaar(rng: random.Random) -> str:
-    return aadhaar_lookalike(rng)
+    # 12 digits that start "91" and then 6-9 also read as a mobile number
+    # with a 91 prefix, which validates next to a word like "contact". Draw
+    # again in that case (about 1 in 250) so the value is safe anywhere.
+    while True:
+        value = aadhaar_lookalike(rng)
+        if not (value.startswith("91") and value[2] in "6789"):
+            return value
 
 
 def safe_pan(rng: random.Random) -> str:

@@ -213,3 +213,79 @@ def test_safe_fixtures_never_validate():
             f"mobile {fixtures.safe_mobile(rng)}"
         )
         assert scan_bytes(text.encode()).confirmed() == []
+
+
+# ------------------------------------------------------------ line numbers ---
+
+
+def test_line_numbers_ignore_form_feeds(valid_aadhaar):
+    # str.splitlines() treats \x0c (page break in old source files) and
+    #   as line breaks, which shifted every later line number.
+    text = f"one\n\x0ctwo   still two\naadhaar {valid_aadhaar}\n"
+    (f,) = scan_text(text)
+    assert f.line == 3
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n", "\r"])
+def test_line_numbers_with_any_line_ending(valid_aadhaar, nl):
+    (f,) = scan_text(nl.join(["a", "b", f"aadhaar {valid_aadhaar}", ""]))
+    assert f.line == 3
+
+
+def test_csv_finding_reports_its_physical_line(valid_aadhaar):
+    # The record spans lines 2-3 because of a quoted note; the Aadhaar is on
+    # line 2. It used to be reported on line 3, where the record ends.
+    text = f'name,aadhaar,note\nA,{valid_aadhaar},"first\nsecond"\nB,x,y\n'
+    (f,) = scan_text(text, "csv")
+    assert (f.line, f.column) == (2, "aadhaar")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-32"])
+def test_utf16_and_utf32_text_is_scanned(valid_aadhaar, encoding):
+    # Excel's "Unicode Text" export is UTF-16 with a byte-order mark. It is
+    # full of NUL bytes, so it used to be skipped as binary.
+    text = f"name\taadhaar\nA\t{valid_aadhaar}\n"
+    data = ("﻿" + text).encode(encoding) if encoding.endswith("-be") else text.encode(encoding)
+    res = scan_bytes(data, filename="export.txt")
+    assert res is not None
+    assert [(f.kind, f.line) for f in res.confirmed()] == [("aadhaar", 2)]
+
+
+def test_nul_bytes_without_a_bom_are_still_binary(valid_aadhaar):
+    assert scan_bytes(valid_aadhaar.encode("utf-16-le")) is None
+
+
+@pytest.mark.parametrize("context", ["Customer contact:", "mobile", "phone"])
+def test_safe_aadhaar_fixture_is_safe_next_to_phone_words(context):
+    # A value like 91 7xxxxxxxxx also parses as a mobile number with a 91 prefix;
+    # about 1 in 250 fixtures used to block when a phone word came first.
+    rng = random.Random(0)
+    for _ in range(3000):
+        assert scan_bytes(f"{context} {fixtures.safe_aadhaar(rng)}".encode()).confirmed() == []
+
+
+# ------------------------------------------------------------ hex digests ---
+
+
+def test_hex_digests_are_not_pii():
+    # Lockfiles (poetry.lock, requirements --hash, Cargo.lock) are full of
+    # sha256 digests; about 1 in 300 used to contain a digit run that passed
+    # as an Aadhaar or a 0-prefixed mobile number.
+    import hashlib
+
+    lines = [f"--hash=sha256:{hashlib.sha256(str(i).encode()).hexdigest()}" for i in range(5000)]
+    lines += [f"commit {hashlib.sha1(str(i).encode()).hexdigest()}" for i in range(5000)]
+    assert [f for f in scan_text("\n".join(lines)) if f.validated] == []
+
+
+def test_digits_glued_to_other_text_are_still_found(valid_aadhaar):
+    for text in (f"UID{valid_aadhaar}", f"0x{valid_aadhaar}", f"id={valid_aadhaar}ab"):
+        assert kinds(scan_text(text)) == [("aadhaar", "verhoeff-ok")], text
+
+
+def test_csv_field_too_big_for_the_csv_module_falls_back_to_lines(valid_aadhaar):
+    # csv's default field limit is 131072 characters; past it csv.Error is
+    # raised and the file is scanned line by line instead of being skipped.
+    text = "name,notes\n" + "A," + "x" * 200_000 + "\n" + f"B,{valid_aadhaar}\n"
+    findings = scan_text(text, "csv")
+    assert [(f.kind, f.line, f.validated) for f in findings] == [("aadhaar", 3, True)]
