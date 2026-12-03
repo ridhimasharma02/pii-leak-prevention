@@ -269,6 +269,18 @@ def _kinds(value: str) -> frozenset[str]:
     return kinds
 
 
+def _positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from None
+    if n <= 0:
+        # 0 would scan nothing and a negative value would drop the end of
+        # every file, both while reporting the files as scanned.
+        raise argparse.ArgumentTypeError("must be a positive number of bytes")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pii-scan",
@@ -286,7 +298,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TRIGGER_KINDS,
         help="comma-separated kinds that fail the scan (default aadhaar,pan,mobile)",
     )
-    p.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="per-file scan limit")
+    p.add_argument("--max-bytes", type=_positive_int, default=DEFAULT_MAX_BYTES, help="per-file scan limit")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.add_argument("--show-rejected", action="store_true", help="also list candidates rejected by validation")
     return p

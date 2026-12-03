@@ -202,3 +202,22 @@ def test_file_name_that_is_not_utf8(repo, capsys, git, valid_aadhaar):
     assert out.startswith("bad\\xff.txt:1: aadhaar")
     code, out, _ = run(capsys, "--staged", "--format", "json")
     assert json.loads(out)["blocked"][0]["path"] == "bad\\xff.txt"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "ten"])
+def test_max_bytes_must_be_positive(repo, capsys, value):
+    # 0 used to scan nothing and -1 dropped each file's last byte, while
+    # still reporting the files as scanned and exiting 0.
+    (repo / "a.txt").write_text("x\n")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["a.txt", "--max-bytes", value])
+    assert e.value.code == 2
+
+
+def test_max_bytes_truncates_and_warns(repo, capsys, valid_aadhaar):
+    (repo / "a.txt").write_text("x" * 100 + f" {valid_aadhaar}\n")
+    code, _, err = run(capsys, "a.txt", "--max-bytes", "50")
+    assert code == 0
+    assert "a.txt larger than limit" in err
+    code, out, _ = run(capsys, "a.txt", "--max-bytes", "50", "--format", "json")
+    assert json.loads(out)["truncated"] == ["a.txt"]
