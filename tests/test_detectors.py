@@ -253,3 +253,12 @@ def test_utf16_and_utf32_text_is_scanned(valid_aadhaar, encoding):
 
 def test_nul_bytes_without_a_bom_are_still_binary(valid_aadhaar):
     assert scan_bytes(valid_aadhaar.encode("utf-16-le")) is None
+
+
+@pytest.mark.parametrize("context", ["Customer contact:", "mobile", "phone"])
+def test_safe_aadhaar_fixture_is_safe_next_to_phone_words(context):
+    # A value like 91 7xxxxxxxxx also parses as a mobile number with a 91 prefix;
+    # about 1 in 250 fixtures used to block when a phone word came first.
+    rng = random.Random(0)
+    for _ in range(3000):
+        assert scan_bytes(f"{context} {fixtures.safe_aadhaar(rng)}".encode()).confirmed() == []
