@@ -235,7 +235,7 @@ pii-scan --fingerprint "<v>"   # sha256 line for .pii-allowlist
 | `--fingerprint VALUE` | | Print the `sha256:` allowlist line(s) for a synthetic value, then exit. |
 | `--allowlist FILE` | `.pii-allowlist` | Where to read reviewed exceptions from. A missing file is fine. With `--staged` or `--all` the default is the one at the top of the repository; with paths, the one in the current directory. |
 | `--fail-on KINDS` | `aadhaar,pan,mobile` | Comma-separated kinds that block. Add `ifsc` to block IFSC codes too. |
-| `--max-bytes N` | `10485760` (10 MB) | Per-file scan limit. Larger files are scanned up to the limit, with a warning. |
+| `--max-bytes N` | `10485760` (10 MB) | Per-file scan limit. Larger files are scanned up to the limit, with a warning. Only that much is read, so a huge file doesn't use more memory. |
 | `--format text\|json` | `text` | Human-readable or JSON output. |
 | `--show-rejected` | off | Also list candidates that failed validation (text format). |
 

@@ -322,3 +322,35 @@ def test_staged_from_a_subdirectory_covers_the_whole_index(repo, capsys, git, va
     code, out, _ = run(capsys, "--staged")
     assert code == 1
     assert [line.split(":")[0] for line in out.splitlines()] == ["top.txt"]
+
+
+def _peak_mib(fn) -> float:
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        fn()
+        return tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+
+def test_max_bytes_bounds_what_is_read_from_disk(repo, capsys, valid_aadhaar):
+    # The whole file used to be read and then cut to --max-bytes, so a
+    # multi-gigabyte log or dump could exhaust memory in a pre-commit hook.
+    with open(repo / "huge.log", "wb") as f:
+        f.write(f"id {valid_aadhaar}\n".encode() + b"x" * 1000)
+        f.truncate(64 * 2**20)  # sparse: cheap to create
+    peak = _peak_mib(lambda: run(capsys, "huge.log", "--max-bytes", "1024"))
+    assert peak < 8, f"{peak:.0f} MiB held to scan 1 KiB"
+
+
+@needs_git
+def test_max_bytes_bounds_what_is_read_from_the_index(repo, capsys, git, valid_aadhaar):
+    stage_blob(git, b"dump.sql", f"id {valid_aadhaar}\n".encode() + b"x" * (16 * 2**20))
+    result = {}
+    peak = _peak_mib(lambda: result.update(r=run(capsys, "--staged", "--max-bytes", "1024")))
+    code, out, err = result["r"]
+    assert code == 1 and "dump.sql:1: aadhaar" in out
+    assert "dump.sql larger than limit" in err
+    assert peak < 4, f"{peak:.0f} MiB held to scan 1 KiB"

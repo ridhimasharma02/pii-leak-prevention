@@ -83,7 +83,8 @@ class Report:
     allowlisted: int = 0
 
 
-Source = tuple[str, Callable[[], bytes]]
+# (path, load): load(limit) returns at most `limit` bytes of the content.
+Source = tuple[str, Callable[[int], bytes]]
 
 
 # --------------------------------------------------------------------------- #
@@ -98,6 +99,29 @@ def _git(*args: str) -> bytes:
         _fail("pii-scan: git not found")
     except subprocess.CalledProcessError as e:
         _fail(f"pii-scan: git {' '.join(args)} failed: {e.stderr.decode(errors='replace').strip()}")
+
+
+def _git_head(limit: int, *args: str) -> bytes:
+    """Run git and return at most `limit` bytes of its output, without
+    holding the rest in memory: a staged database dump can be gigabytes."""
+    try:
+        proc = subprocess.Popen(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        _fail("pii-scan: git not found")
+    with proc:
+        data = proc.stdout.read(limit)
+        if len(data) == limit:
+            proc.kill()  # enough read; the rest is never needed
+            return data
+        err = proc.stderr.read()
+    if proc.returncode:
+        _fail(f"pii-scan: git {' '.join(args)} failed: {err.decode(errors='replace').strip()}")
+    return data
+
+
+def _read_head(path: Path, limit: int) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(limit)
 
 
 def _split_z(out: bytes) -> list[str]:
@@ -145,27 +169,27 @@ def staged_sources(root: str) -> Iterator[Source]:
         i += 1 + n_paths
         if new_mode == _GITLINK_MODE or not new_id.strip("0"):
             continue
-        yield path, (lambda oid=new_id: _git("-C", root, "cat-file", "blob", oid))
+        yield path, (lambda limit, oid=new_id: _git_head(limit, "-C", root, "cat-file", "blob", oid))
 
 
 def tracked_sources(root: str) -> Iterator[Source]:
     for path in _split_z(_git("-C", root, "ls-files", "-z")):
         full = Path(root, path)
         if full.is_file():
-            yield path, (lambda f=full: f.read_bytes())
+            yield path, (lambda limit, f=full: _read_head(f, limit))
 
 
 def path_sources(paths: list[str]) -> Iterator[Source]:
     for p in paths:
         root = Path(p)
         if root.is_file():
-            yield str(root), (lambda r=root: r.read_bytes())
+            yield str(root), (lambda limit, r=root: _read_head(r, limit))
         elif root.is_dir():
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
                 for name in sorted(filenames):
                     fp = Path(dirpath) / name
-                    yield str(fp), (lambda f=fp: f.read_bytes())
+                    yield str(fp), (lambda limit, f=fp: _read_head(f, limit))
         else:
             print(f"pii-scan: warning: {_display(p)} not found, skipping", file=sys.stderr)
 
@@ -188,7 +212,7 @@ def scan_sources(
         if allowlist.skips(rel):
             continue
         try:
-            data = load()
+            data = load(max_bytes + 1)  # one byte more says whether there is more
         except OSError as e:
             print(f"pii-scan: warning: cannot read {rel}: {e}", file=sys.stderr)
             continue
