@@ -237,3 +237,11 @@ def test_allow_marker_matches_the_reported_line(repo, capsys, valid_aadhaar, csv
     code, _, err = run(capsys, "seed.csv")
     assert code == 0, err
     assert "1 allowlisted" in err
+
+
+def test_allowlist_saved_with_a_byte_order_mark(repo, capsys, valid_aadhaar):
+    (repo / "vendor").mkdir()
+    (repo / "vendor" / "a.txt").write_text(f"{valid_aadhaar}\n")
+    (repo / ".pii-allowlist").write_bytes(b"\xef\xbb\xbfpath:vendor/*\n")
+    code, _, err = run(capsys, ".")
+    assert code == 0, err

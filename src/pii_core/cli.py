@@ -49,7 +49,8 @@ class Allowlist:
         al = cls()
         if path is None or not path.is_file():
             return al
-        for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        # utf-8-sig: Windows Notepad saves a byte-order mark by default.
+        for n, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
             line = raw.split("#", 1)[0].strip()
             if not line:
                 continue
