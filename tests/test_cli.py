@@ -375,3 +375,26 @@ def test_named_pipe_in_a_scanned_directory_does_not_hang(repo, valid_aadhaar):
             assert r.returncode == 1 and b"users.txt:1: aadhaar" in r.stdout
         else:
             assert r.returncode == 0 and b"d/pipe is not a regular file" in r.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names can't hold control characters")
+def test_control_characters_in_file_names_are_escaped(repo, capsys, valid_aadhaar):
+    # ESC [2K clears the line and CR returns to its start, so this name used
+    # to wipe its own report line off the terminal; a newline split it in two.
+    (repo / "d").mkdir()
+    for name in ("hidden\x1b[2K\rok.txt", "a\nb.txt"):
+        (repo / "d" / name).write_text(f"id {valid_aadhaar}\n")
+    code, out, err = run(capsys, "d", "--max-bytes", "8")
+    assert code == 0  # truncated to 8 bytes: only the warnings name the files
+    assert "d/hidden\\x1b[2K\\x0dok.txt larger than limit" in err
+    assert "d/a\\x0ab.txt larger than limit" in err
+
+    code, out, _ = run(capsys, "d")
+    assert code == 1
+    assert out.splitlines() == [
+        "d/a\\x0ab.txt:1: aadhaar  XXXX XXXX %s     [verhoeff-ok]" % valid_aadhaar[-4:],
+        "d/hidden\\x1b[2K\\x0dok.txt:1: aadhaar  XXXX XXXX %s     [verhoeff-ok]" % valid_aadhaar[-4:],
+    ]
+
+    code, out, _ = run(capsys, "d", "--format", "json")
+    assert [b["path"] for b in json.loads(out)["blocked"]] == ["d/a\nb.txt", "d/hidden\x1b[2K\rok.txt"]

@@ -147,6 +147,22 @@ def repo_root() -> str:
     return _git("rev-parse", "--show-toplevel").decode("utf-8", errors="surrogateescape").rstrip("\n")
 
 
+# C0 and C1 control characters, DEL, and the Unicode bidi controls that
+# reorder how text is shown ("Trojan Source").
+_UNPRINTABLE = {
+    c: f"\\x{c:02x}" if c <= 0xFF else f"\\u{c:04x}"
+    for c in [*range(0x20), 0x7F, *range(0x80, 0xA0), *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+}
+
+
+def _printable(text: str) -> str:
+    """Escape control characters before printing a file name, so a name
+    can't clear lines, move the cursor or start a fake report line on the
+    terminal. git quotes such names the same way. JSON output escapes them
+    itself."""
+    return text.translate(_UNPRINTABLE)
+
+
 def staged_sources(root: str) -> Iterator[Source]:
     """Read staged content from the index (not the working tree), so a plain
     git hook scans exactly what's about to be committed.
@@ -194,9 +210,9 @@ def path_sources(paths: list[str]) -> Iterator[Source]:
                     if fp.is_file():
                         yield str(fp), (lambda limit, f=fp: _read_head(f, limit))
         elif root.exists():
-            print(f"pii-scan: warning: {_display(p)} is not a regular file, skipping", file=sys.stderr)
+            print(f"pii-scan: warning: {_printable(_display(p))} is not a regular file, skipping", file=sys.stderr)
         else:
-            print(f"pii-scan: warning: {_display(p)} not found, skipping", file=sys.stderr)
+            print(f"pii-scan: warning: {_printable(_display(p))} not found, skipping", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -219,7 +235,7 @@ def scan_sources(
         try:
             data = load(max_bytes + 1)  # one byte more says whether there is more
         except OSError as e:
-            print(f"pii-scan: warning: cannot read {rel}: {e}", file=sys.stderr)
+            print(f"pii-scan: warning: cannot read {_printable(rel)}: {_printable(str(e))}", file=sys.stderr)
             continue
         if len(data) > max_bytes:
             report.truncated.append(rel)
@@ -244,7 +260,7 @@ def scan_sources(
 
 def _fmt(path: str, f: Finding) -> str:
     col = f" column={f.column!r}" if f.column else ""
-    return f"{path}:{f.line}: {f.kind:<8} {f.redacted:<18} [{f.reason}]{col}"
+    return f"{_printable(path)}:{f.line}: {f.kind:<8} {f.redacted:<18} [{f.reason}]{col}"
 
 
 def print_text(report: Report, show_rejected: bool) -> None:
@@ -255,7 +271,7 @@ def print_text(report: Report, show_rejected: bool) -> None:
         for path, f in report.rejected:
             print(_fmt(path, f))
     for p in report.truncated:
-        print(f"pii-scan: warning: {p} larger than limit; only the first part was scanned", file=sys.stderr)
+        print(f"pii-scan: warning: {_printable(p)} larger than limit; only the first part was scanned", file=sys.stderr)
 
     summary = (
         f"pii-scan: {report.files_scanned} file(s) scanned, {len(report.blocked)} blocking finding(s), "
