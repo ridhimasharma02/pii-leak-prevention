@@ -262,3 +262,22 @@ def test_safe_aadhaar_fixture_is_safe_next_to_phone_words(context):
     rng = random.Random(0)
     for _ in range(3000):
         assert scan_bytes(f"{context} {fixtures.safe_aadhaar(rng)}".encode()).confirmed() == []
+
+
+# ------------------------------------------------------------ hex digests ---
+
+
+def test_hex_digests_are_not_pii():
+    # Lockfiles (poetry.lock, requirements --hash, Cargo.lock) are full of
+    # sha256 digests; about 1 in 300 used to contain a digit run that passed
+    # as an Aadhaar or a 0-prefixed mobile number.
+    import hashlib
+
+    lines = [f"--hash=sha256:{hashlib.sha256(str(i).encode()).hexdigest()}" for i in range(5000)]
+    lines += [f"commit {hashlib.sha1(str(i).encode()).hexdigest()}" for i in range(5000)]
+    assert [f for f in scan_text("\n".join(lines)) if f.validated] == []
+
+
+def test_digits_glued_to_other_text_are_still_found(valid_aadhaar):
+    for text in (f"UID{valid_aadhaar}", f"0x{valid_aadhaar}", f"id={valid_aadhaar}ab"):
+        assert kinds(scan_text(text)) == [("aadhaar", "verhoeff-ok")], text

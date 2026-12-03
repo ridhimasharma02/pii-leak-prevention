@@ -133,6 +133,31 @@ class ScanResult:
 # Candidate extraction
 # --------------------------------------------------------------------------- #
 
+_ALNUM = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_HEX = frozenset("0123456789abcdefABCDEF")
+_MIN_DIGEST_LEN = 16
+
+
+def _inside_hex_digest(seg: str, start: int, end: int) -> bool:
+    """True if the match is part of a longer token made only of hex digits,
+    with at least one letter a-f: a sha256, md5 or git SHA. Aadhaar and phone
+    numbers are never written that way, but about 1 in 300 sha256 strings
+    holds a run of digits that passes the checks (lockfiles are full of them)."""
+    left = start
+    while left > 0 and seg[left - 1] in _ALNUM:
+        left -= 1
+    right = end
+    while right < len(seg) and seg[right] in _ALNUM:
+        right += 1
+    token = seg[left:right]
+    return (
+        (left, right) != (start, end)
+        and len(token) >= _MIN_DIGEST_LEN
+        and all(c in _HEX for c in token)
+        and not token.isdigit()
+    )
+
+
 # (start, end, kind, normalised_value, validated, reason)
 _Cand = tuple[int, int, str, str, bool, str]
 
@@ -141,6 +166,8 @@ def _candidates(seg: str, header: str | None) -> list[_Cand]:
     out: list[_Cand] = []
 
     for m in _AADHAAR_RE.finditer(seg):
+        if _inside_hex_digest(seg, m.start(), m.end()):
+            continue
         sep = m.group(2)
         if sep:
             # Grouped match that's really part of a longer grouped number,
@@ -168,6 +195,8 @@ def _candidates(seg: str, header: str | None) -> list[_Cand]:
         out.append((m.start(), m.end(), IFSC, m.group(0).upper(), True, "ifsc-structure-ok"))
 
     for m in _MOBILE_RE.finditer(seg):
+        if _inside_hex_digest(seg, m.start(), m.end()):
+            continue
         prefix = m.group(1)
         number = m.group(2) + m.group(3)
         if prefix in _MOBILE_STRONG_PREFIXES:
