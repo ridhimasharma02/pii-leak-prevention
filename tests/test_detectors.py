@@ -213,3 +213,28 @@ def test_safe_fixtures_never_validate():
             f"mobile {fixtures.safe_mobile(rng)}"
         )
         assert scan_bytes(text.encode()).confirmed() == []
+
+
+# ------------------------------------------------------------ line numbers ---
+
+
+def test_line_numbers_ignore_form_feeds(valid_aadhaar):
+    # str.splitlines() treats \x0c (page break in old source files) and
+    #   as line breaks, which shifted every later line number.
+    text = f"one\n\x0ctwo   still two\naadhaar {valid_aadhaar}\n"
+    (f,) = scan_text(text)
+    assert f.line == 3
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n", "\r"])
+def test_line_numbers_with_any_line_ending(valid_aadhaar, nl):
+    (f,) = scan_text(nl.join(["a", "b", f"aadhaar {valid_aadhaar}", ""]))
+    assert f.line == 3
+
+
+def test_csv_finding_reports_its_physical_line(valid_aadhaar):
+    # The record spans lines 2-3 because of a quoted note; the Aadhaar is on
+    # line 2. It used to be reported on line 3, where the record ends.
+    text = f'name,aadhaar,note\nA,{valid_aadhaar},"first\nsecond"\nB,x,y\n'
+    (f,) = scan_text(text, "csv")
+    assert (f.line, f.column) == (2, "aadhaar")

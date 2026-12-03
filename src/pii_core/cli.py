@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
-from .detectors import DEFAULT_TRIGGER_KINDS, KINDS, Finding, decode, detect_format, scan_text
+from .detectors import DEFAULT_TRIGGER_KINDS, KINDS, Finding, decode, detect_format, scan_text, split_lines
 
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
@@ -184,7 +184,7 @@ def scan_sources(
             report.skipped_binary.append(rel)
             continue
         report.files_scanned += 1
-        suppressed = {i for i, line in enumerate(text.splitlines(), start=1) if SUPPRESS_MARKER in line}
+        suppressed = {i for i, line in enumerate(split_lines(text), start=1) if SUPPRESS_MARKER in line}
         for f in scan_text(text, detect_format(path)):
             if f.kind not in fail_on:
                 continue

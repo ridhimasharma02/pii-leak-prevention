@@ -221,3 +221,19 @@ def test_max_bytes_truncates_and_warns(repo, capsys, valid_aadhaar):
     assert "a.txt larger than limit" in err
     code, out, _ = run(capsys, "a.txt", "--max-bytes", "50", "--format", "json")
     assert json.loads(out)["truncated"] == ["a.txt"]
+
+
+@pytest.mark.parametrize(
+    "csv_text",
+    [
+        # marker on the PII's line, with a quoted note that continues below
+        'name,aadhaar,note\nA,{a},"pii-scan:allow reviewed\nsecond line"\n',
+        # a form feed earlier in the file
+        "name,aadhaar,note\nx\x0cy,1,z\nA,{a},pii-scan:allow\n",
+    ],
+)
+def test_allow_marker_matches_the_reported_line(repo, capsys, valid_aadhaar, csv_text):
+    (repo / "seed.csv").write_text(csv_text.format(a=valid_aadhaar), newline="")
+    code, _, err = run(capsys, "seed.csv")
+    assert code == 0, err
+    assert "1 allowlisted" in err

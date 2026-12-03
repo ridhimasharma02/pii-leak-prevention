@@ -26,7 +26,7 @@ import hashlib
 import io
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable
 
 from . import verhoeff
@@ -228,29 +228,54 @@ def decode(data: bytes) -> str | None:
     return data.decode("utf-8-sig", errors="replace")
 
 
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+def split_lines(text: str) -> list[str]:
+    """Split on \\n, \\r\\n and \\r only, the way editors, git and the csv
+    module count lines. str.splitlines() also breaks on form feeds, vertical
+    tabs and Unicode separators, which shifts every line number after them."""
+    lines = _LINE_BREAK.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _scan_lines(text: str) -> list[Finding]:
     findings: list[Finding] = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(split_lines(text), start=1):
         if _HAS_DIGIT.search(line):
             findings.extend(_scan_segment(line, lineno, None))
     return findings
 
 
+def _breaks(s: str) -> int:
+    return len(_LINE_BREAK.findall(s))
+
+
 def _scan_delimited(text: str, delimiter: str) -> list[Finding]:
     """Scan cell by cell so the column header acts as keyword context
     (a 'mobile' column makes a bare 10-digit number a phone). If the first row contains PII
-    candidates it is data (headerless file), not a header."""
+    candidates it is data (headerless file), not a header.
+
+    A quoted cell can span lines, so each finding gets the physical line it
+    is on, not the line its record ends on."""
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     findings: list[Finding] = []
     header: list[str] | None = None
+    record_end = 0
     for idx, row in enumerate(reader):
-        lineno = reader.line_num
+        lineno = record_end + 1  # the line this record starts on
+        record_end = reader.line_num
         row_findings: list[Finding] = []
         for col, cell in enumerate(row):
-            if not cell or not _HAS_DIGIT.search(cell):
-                continue
-            colname = header[col] if header is not None and col < len(header) else None
-            row_findings.extend(_scan_segment(cell, lineno, colname))
+            if cell and _HAS_DIGIT.search(cell):
+                colname = header[col] if header is not None and col < len(header) else None
+                row_findings.extend(
+                    replace(f, line=lineno + _breaks(cell[: f.start]))
+                    for f in _scan_segment(cell, lineno, colname)
+                )
+            lineno += _breaks(cell)
         if idx == 0 and not row_findings:
             header = [h.strip() for h in row]
             continue
