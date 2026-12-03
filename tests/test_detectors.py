@@ -309,3 +309,23 @@ def test_a_full_stop_after_a_number_is_not_a_decimal(valid_aadhaar, rng):
     assert kinds(scan_text(f"Aadhaar {valid_aadhaar}.")) == [("aadhaar", "verhoeff-ok")]
     assert kinds(scan_text(f"Call me on 0{mobile}. Thanks")) == [("mobile", "mobile-country-prefix")]
     assert kinds(scan_text(f"Ph.{mobile}")) == [("mobile", "mobile-keyword-context")]
+
+
+CAMEL_PHONE_WORDS = ["customerPhone", "CustomerPhone", "userMobile", "emergencyContact", "custMobNo", "phNo", "homeTelNo"]
+NOT_PHONE_WORDS = ["smartphone", "SMARTPHONE", "microphone", "userPhoto", "PHOTO", "hotelNo", "telemetry"]
+
+
+@pytest.mark.parametrize("word", CAMEL_PHONE_WORDS)
+def test_camel_case_phone_words_are_context(word, rng):
+    # The README promises a column whose header contains a phone word counts;
+    # JSON fixtures and ORM models name it customerPhone, not customer_phone.
+    mobile = synthetic.mobile(rng)
+    assert kinds(scan_text(f'{{"{word}": "{mobile}"}}')) == [("mobile", "mobile-keyword-context")]
+    assert kinds(scan_text(f"id,{word}\n1,{mobile}\n", "csv")) == [("mobile", "mobile-keyword-context")]
+
+
+@pytest.mark.parametrize("word", NOT_PHONE_WORDS)
+def test_phone_words_inside_other_words_are_not_context(word, rng):
+    mobile = synthetic.mobile(rng)
+    assert kinds(scan_text(f'{{"{word}": "{mobile}"}}')) == []
+    assert kinds(scan_text(f"id,{word}\n1,{mobile}\n", "csv")) == []

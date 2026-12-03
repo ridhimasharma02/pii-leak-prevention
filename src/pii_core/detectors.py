@@ -47,8 +47,15 @@ _PAN_HOLDER_TYPES = frozenset("ABCFGHJLPT")
 _IFSC_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{4}0[A-Za-z0-9]{6}(?![A-Za-z0-9])")
 _MOBILE_RE = re.compile(r"(?<![\d+])(?:(\+91|0091|91|0)[ -]?)?([6-9]\d{4})[ -]?(\d{5})(?!\d)")
 _MOBILE_STRONG_PREFIXES = frozenset({"+91", "0091", "0"})
+# A phone word has to start a word: after a non-letter, or at a camelCase
+# hump (customerPhone, userMobile), but not inside one (smartphone,
+# MICROPHONE). The short forms must end a word the same way (phNo, mob_no),
+# so photo, telemetry and PHOTO don't count. (?-i:...) keeps the case test
+# case-sensitive inside the IGNORECASE pattern.
+_CAMEL_HUMP = r"(?<=(?-i:[a-z]))(?=(?-i:[A-Z]))"
 _MOBILE_CONTEXT_RE = re.compile(
-    r"(?<![a-z])(?:mobile|phone|contact|whatsapp|cell|telephone|msisdn|(?:mob|ph|tel|mno)(?![a-z]))",
+    rf"(?:(?<![a-z])|{_CAMEL_HUMP})"
+    rf"(?:mobile|phone|contact|whatsapp|cell|telephone|msisdn|(?:mob|ph|tel|mno)(?:(?![a-z])|{_CAMEL_HUMP}))",
     re.IGNORECASE,
 )
 _CONTEXT_WINDOW = 60
