@@ -1,0 +1,8 @@
+# pii-scan allowlist. Synthetic values ONLY. Every entry gets PR review.
+#
+#   path:<glob>     skip matching files (fnmatch, '*' also matches '/')
+#   sha256:<hex>    allow one specific value. Get it with:
+#                     pii-scan --fingerprint "<value>"
+#
+# Prefer fixtures that fail validation (python -m pii_core.fixtures) over
+# adding entries here.

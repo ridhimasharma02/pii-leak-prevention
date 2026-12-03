@@ -1,0 +1,25 @@
+# PII gate for GitHub Actions. Copy to .github/workflows/pii-gate.yml in any
+# repo. It fails the pull request or push if real-looking Aadhaar, PAN or
+# mobile numbers are in tracked files.
+#
+# The output only has redacted values (XXXX XXXX 1234), so it's safe in logs.
+name: pii-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pii-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.1.0"
+      - run: pii-scan --all

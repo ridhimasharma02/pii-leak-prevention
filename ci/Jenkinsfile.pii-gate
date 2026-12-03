@@ -1,0 +1,23 @@
+// PII gate stage for Jenkins declarative pipelines. Paste into the stages {}
+// block of a service's Jenkinsfile, ahead of build/deploy.
+//
+// pii-scan.json only has redacted values, so archiving it is safe.
+
+stage('PII gate') {
+  steps {
+    sh '''
+      set -e
+      python3 -m venv .pii-venv
+      .pii-venv/bin/pip install -q "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.1.0"
+      if ! .pii-venv/bin/pii-scan --all --format json > pii-scan.json; then
+        .pii-venv/bin/pii-scan --all   # human-readable reason in the console
+        exit 1
+      fi
+    '''
+  }
+  post {
+    always {
+      archiveArtifacts artifacts: 'pii-scan.json', allowEmptyArchive: true
+    }
+  }
+}

@@ -1,0 +1,14 @@
+# Lets other repos use this as a pre-commit hook:
+#
+#   # .pre-commit-config.yaml in the consuming repo
+#   repos:
+#     - repo: https://github.com/ridhimasharma02/pii-leak-prevention
+#       rev: v0.1.0
+#       hooks:
+#         - id: pii-scan
+- id: pii-scan
+  name: Block Indian PII (Aadhaar / PAN / mobile)
+  description: Verhoeff-validated Aadhaar, PAN and Indian mobile detection for test data and seed files.
+  entry: pii-scan
+  language: python
+  types: [text]

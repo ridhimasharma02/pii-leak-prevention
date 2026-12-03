@@ -1,0 +1,21 @@
+# PII gate for Bitbucket Pipelines. Merge the step into a repo's own
+# bitbucket-pipelines.yml.
+#
+# The output only has redacted values (XXXX XXXX 1234), so it's safe in logs.
+
+definitions:
+  steps:
+    - step: &pii-gate
+        name: PII gate (Aadhaar / PAN / mobile)
+        image: python:3.12-slim
+        script:
+          - pip install -q "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.1.0"
+          - pii-scan . --format text
+
+pipelines:
+  pull-requests:
+    "**":
+      - step: *pii-gate
+  branches:
+    main:
+      - step: *pii-gate

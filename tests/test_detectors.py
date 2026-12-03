@@ -1,0 +1,215 @@
+import random
+
+import pytest
+
+from conftest import aadhaar_starting_with
+from pii_core import detectors as d
+from pii_core import fixtures, synthetic
+from pii_core.detectors import scan_bytes, scan_text
+
+
+def kinds(findings, validated=True):
+    return [(f.kind, f.reason) for f in findings if f.validated is validated]
+
+
+# ---------------------------------------------------------------- aadhaar ---
+
+
+@pytest.mark.parametrize("sep", ["", " ", "-"])
+def test_aadhaar_formats(valid_aadhaar, sep):
+    text = f"id: {synthetic.group_aadhaar(valid_aadhaar, sep) if sep else valid_aadhaar}"
+    (f,) = scan_text(text)
+    assert (f.kind, f.validated, f.reason) == ("aadhaar", True, "verhoeff-ok")
+    assert f.value == valid_aadhaar
+
+
+def test_aadhaar_mixed_separators_not_matched(valid_aadhaar):
+    a = valid_aadhaar
+    assert not [f for f in scan_text(f"{a[:4]} {a[4:8]}-{a[8:]}") if f.kind == "aadhaar"]
+
+
+def test_aadhaar_bad_checksum_rejected(bad_aadhaar):
+    (f,) = scan_text(f"ref {bad_aadhaar}")
+    assert (f.kind, f.validated, f.reason) == ("aadhaar", False, "verhoeff-fail")
+
+
+@pytest.mark.parametrize("first", ["0", "1"])
+def test_aadhaar_never_starts_with_0_or_1(first, rng):
+    n = aadhaar_starting_with(first, rng)
+    assert not [f for f in scan_text(f"x {n} x") if f.kind == "aadhaar"]
+
+
+def test_aadhaar_inside_longer_number_ignored(valid_aadhaar):
+    assert scan_text(f"card {valid_aadhaar}1234") == []
+    assert scan_text(f"ts 1{valid_aadhaar}") == []
+
+
+# -------------------------------------------------------------------- pan ---
+
+
+def test_pan_valid_upper_and_lower(rng):
+    p = synthetic.pan(rng)
+    found = scan_text(f"{p} and {p.lower()}")
+    assert [(f.kind, f.validated, f.value) for f in found] == [("pan", True, p), ("pan", True, p)]
+
+
+@pytest.mark.parametrize(
+    "token,reason",
+    [
+        ("ABCXE1234F", "pan-holder-type-invalid"),  # X isn't a holder type  pii-scan:allow
+        ("ABCPE0000F", "pan-serial-zero"),
+    ],
+)
+def test_pan_rejections(token, reason):
+    (f,) = scan_text(token)
+    assert (f.validated, f.reason) == (False, reason)
+
+
+def test_pan_inside_longer_token_ignored():
+    assert scan_text("XABCPE1234FX ABCPE1234F9") == []
+
+
+# ----------------------------------------------------------------- mobile ---
+
+
+@pytest.mark.parametrize("fmt", ["+91 {a} {b}", "+91-{a}{b}", "0091{a}{b}", "0{a}{b}"])
+def test_mobile_with_country_prefix(fmt):
+    (f,) = scan_text("call " + fmt.format(a="98765", b="43210"))
+    assert (f.kind, f.validated, f.reason, f.value) == ("mobile", True, "mobile-country-prefix", "9876543210")  # pii-scan:allow
+
+
+def test_mobile_bare_without_context_rejected():
+    (f,) = scan_text("order 9876543210 shipped")
+    assert (f.kind, f.validated, f.reason) == ("mobile", False, "mobile-no-context")
+
+
+@pytest.mark.parametrize("ctx", ["Mobile:", "phone_number=", "Ph.", "contact", '"whatsapp": "', "tel "])
+def test_mobile_bare_with_keyword(ctx):
+    (f,) = scan_text(f"{ctx}9876543210")
+    assert (f.validated, f.reason) == (True, "mobile-keyword-context")
+
+
+def test_mobile_keyword_must_be_a_word():
+    # 'photo' / 'telemetry' shouldn't count as phone context
+    assert kinds(scan_text("photo 9876543210 telemetry")) == []
+
+
+@pytest.mark.parametrize("n", ["5876543210", "19876543210", "98765432101"])
+def test_not_mobile(n):
+    assert not [f for f in scan_text(f"mobile {n}") if f.kind == "mobile" and f.validated]
+
+
+# ------------------------------------------------------------------- ifsc ---
+
+
+def test_ifsc_found_but_not_a_default_trigger(rng):
+    code = synthetic.ifsc(rng)
+    res = scan_bytes(f"ifsc {code}".encode())
+    assert [f.kind for f in res.findings] == ["ifsc"]
+    assert res.confirmed() == []
+    assert len(res.confirmed({"ifsc"})) == 1
+
+
+# --------------------------------------------------------------- overlaps ---
+
+
+def test_overlap_valid_aadhaar_beats_mobile(rng):
+    # '91' + '9xxxxxxxx' + check: a valid Aadhaar whose tail is also a mobile
+    n = aadhaar_starting_with("919", rng, valid=True)
+    found = scan_text(f"phone {n}")
+    assert [(f.kind, f.validated) for f in found] == [("aadhaar", True)]
+
+
+def test_overlap_validated_mobile_beats_failed_aadhaar(rng):
+    n = aadhaar_starting_with("919", rng, valid=False)
+    found = scan_text(f"phone {n}")
+    assert [(f.kind, f.validated) for f in found] == [("mobile", True)]
+
+
+# -------------------------------------------------------------------- csv ---
+
+
+def test_csv_header_gives_column_and_phone_context(valid_aadhaar):
+    text = f"name,aadhaar_no,mobile_no\nA,{valid_aadhaar},9876543210\n"  # pii-scan:allow
+    found = scan_text(text, "csv")
+    assert [(f.kind, f.column, f.validated, f.line) for f in found] == [
+        ("aadhaar", "aadhaar_no", True, 2),
+        ("mobile", "mobile_no", True, 2),
+    ]
+
+
+def test_csv_without_header_scans_first_row(valid_aadhaar):
+    found = scan_text(f"{valid_aadhaar},x\n", "csv")
+    assert [(f.kind, f.line, f.column) for f in found] == [("aadhaar", 1, None)]
+
+
+def test_csv_quoted_multiline_cell(valid_aadhaar):
+    text = f'id,notes\n1,"line one\nAadhaar {valid_aadhaar}"\n'
+    (f,) = scan_text(text, "csv")
+    assert (f.kind, f.column, f.line) == ("aadhaar", "notes", 3)
+
+
+def test_detect_format():
+    assert d.detect_format("a/b.CSV") == "csv"
+    assert d.detect_format("x.tsv") == "tsv"
+    assert d.detect_format("x", "text/csv; charset=utf-8") == "csv"
+    assert d.detect_format("x.json") == "text"
+
+
+# ----------------------------------------------------- bytes & redaction ---
+
+
+def test_binary_returns_none():
+    assert scan_bytes(b"PK\x03\x04\x00\x00binary") is None
+
+
+def test_utf8_bom_and_bad_bytes(valid_aadhaar):
+    res = scan_bytes(b"\xef\xbb\xbfaadhaar,x\n" + valid_aadhaar.encode() + b",\xff\xfe\n", filename="f.csv")
+    assert [f.kind for f in res.confirmed()] == ["aadhaar"]
+
+
+def test_redaction_never_leaks_full_value(rng):
+    values = {
+        "aadhaar": synthetic.aadhaar(rng),
+        "pan": synthetic.pan(rng),
+        "mobile": synthetic.mobile(rng),
+        "ifsc": synthetic.ifsc(rng),
+    }
+    for kind, v in values.items():
+        r = d.redact(kind, v)
+        assert v not in r and v[:6] not in r.replace(" ", "")
+    assert d.redact("aadhaar", "234567890123") == "XXXX XXXX 0123"  # pii-scan:allow
+
+
+def test_repr_and_dict_have_no_raw_value(valid_aadhaar):
+    (f,) = scan_text(valid_aadhaar)
+    assert valid_aadhaar not in repr(f)
+    assert valid_aadhaar not in str(f.to_dict())
+
+
+def test_summary_counts(valid_aadhaar, bad_aadhaar):
+    res = scan_bytes(f"{valid_aadhaar}\n{bad_aadhaar}\n".encode())
+    assert res.summary() == {"aadhaar": {"confirmed": 1, "rejected": 1}}
+
+
+def test_common_noise_is_ignored():
+    noise = "\n".join(
+        [
+            "2026-12-03T10:15:30Z 1733220930123",
+            "uuid 3f2b8c1e-9d4a-4b7e-a1c2-8e9f0a1b2c3d",
+            "card 4111 1111 1111 1111",
+            "ip 192.168.100.200 port 8080",
+            "sha 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        ]
+    )
+    assert [f for f in scan_text(noise) if f.validated and f.kind != "ifsc"] == []
+
+
+def test_safe_fixtures_never_validate():
+    rng = random.Random(9)
+    for _ in range(500):
+        text = (
+            f"aadhaar {fixtures.safe_aadhaar(rng)} pan {fixtures.safe_pan(rng)} "
+            f"mobile {fixtures.safe_mobile(rng)}"
+        )
+        assert scan_bytes(text.encode()).confirmed() == []

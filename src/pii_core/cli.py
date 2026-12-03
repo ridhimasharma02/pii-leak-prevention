@@ -1,0 +1,292 @@
+"""pii-scan: CI / pre-commit gate that blocks real-looking Indian PII.
+
+Uses the validation rules in pii_core.detectors: a 12-digit number only
+blocks if it passes the Aadhaar Verhoeff checksum, and so on.
+
+  pii-scan path/ file.csv          scan files / directories
+  pii-scan --staged                scan what's staged in git (plain git hook)
+  pii-scan --all                   scan every tracked file (CI)
+  pii-scan --fingerprint VALUE     print allowlist fingerprints for a synthetic value
+
+Escape hatches, in order of preference:
+  1. Use values that FAIL validation in fixtures (python -m pii_core.fixtures).
+  2. Add `pii-scan:allow` on the line (reviewed in the diff like any code).
+  3. Add `sha256:<fingerprint>` or `path:<glob>` to .pii-allowlist.
+
+Exit codes: 0 clean, 1 PII found, 2 usage/git error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterator
+
+from .detectors import DEFAULT_TRIGGER_KINDS, KINDS, Finding, decode, detect_format, scan_text
+
+SKIP_DIRS = {
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
+    ".terraform", ".mypy_cache", ".pytest_cache", ".tox", "dist", "build",
+}
+SUPPRESS_MARKER = "pii-scan:allow"
+DEFAULT_ALLOWLIST = ".pii-allowlist"
+DEFAULT_MAX_BYTES = 10 * 1024 * 1024
+
+
+@dataclass
+class Allowlist:
+    path_globs: list[str] = field(default_factory=list)
+    fingerprints: set[str] = field(default_factory=set)
+
+    @classmethod
+    def load(cls, path: Path | None) -> "Allowlist":
+        al = cls()
+        if path is None or not path.is_file():
+            return al
+        for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if line.startswith("path:"):
+                al.path_globs.append(line[5:].strip())
+            elif line.startswith("sha256:"):
+                al.fingerprints.add(line[7:].strip().lower())
+            else:
+                raise SystemExit(f"{path}:{n}: expected 'path:<glob>' or 'sha256:<hex>', got {line!r}")
+        return al
+
+    def skips(self, rel_path: str) -> bool:
+        return any(fnmatch.fnmatch(rel_path, g) for g in self.path_globs)
+
+
+@dataclass
+class Report:
+    blocked: list[tuple[str, Finding]] = field(default_factory=list)
+    rejected: list[tuple[str, Finding]] = field(default_factory=list)
+    files_scanned: int = 0
+    skipped_binary: list[str] = field(default_factory=list)
+    truncated: list[str] = field(default_factory=list)
+    allowlisted: int = 0
+
+
+Source = tuple[str, Callable[[], bytes]]
+
+
+# --------------------------------------------------------------------------- #
+# File sources
+# --------------------------------------------------------------------------- #
+
+
+def _git(*args: str) -> bytes:
+    try:
+        return subprocess.run(["git", *args], check=True, capture_output=True).stdout
+    except FileNotFoundError:
+        raise SystemExit("pii-scan: git not found")
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(f"pii-scan: git {' '.join(args)} failed: {e.stderr.decode(errors='replace').strip()}")
+
+
+def _split_z(out: bytes) -> list[str]:
+    return [p.decode("utf-8", errors="surrogateescape") for p in out.split(b"\0") if p]
+
+
+def staged_sources() -> Iterator[Source]:
+    """Read staged content from the index (not the working tree), so a plain
+    git hook scans exactly what's about to be committed."""
+    for path in _split_z(_git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")):
+        yield path, (lambda p=path: _git("show", f":{p}"))
+
+
+def tracked_sources() -> Iterator[Source]:
+    for path in _split_z(_git("ls-files", "-z")):
+        if os.path.isfile(path):
+            yield path, (lambda p=path: Path(p).read_bytes())
+
+
+def path_sources(paths: list[str]) -> Iterator[Source]:
+    for p in paths:
+        root = Path(p)
+        if root.is_file():
+            yield str(root), (lambda r=root: r.read_bytes())
+        elif root.is_dir():
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+                for name in sorted(filenames):
+                    fp = Path(dirpath) / name
+                    yield str(fp), (lambda f=fp: f.read_bytes())
+        else:
+            print(f"pii-scan: warning: {p} not found, skipping", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------- #
+# Scanning
+# --------------------------------------------------------------------------- #
+
+
+def scan_sources(
+    sources: Iterator[Source],
+    *,
+    fail_on: frozenset[str],
+    allowlist: Allowlist,
+    max_bytes: int,
+) -> Report:
+    report = Report()
+    for path, load in sources:
+        rel = path.replace(os.sep, "/")
+        if allowlist.skips(rel):
+            continue
+        try:
+            data = load()
+        except OSError as e:
+            print(f"pii-scan: warning: cannot read {path}: {e}", file=sys.stderr)
+            continue
+        if len(data) > max_bytes:
+            report.truncated.append(rel)
+            data = data[:max_bytes]
+        text = decode(data)
+        if text is None:
+            report.skipped_binary.append(rel)
+            continue
+        report.files_scanned += 1
+        suppressed = {i for i, line in enumerate(text.splitlines(), start=1) if SUPPRESS_MARKER in line}
+        for f in scan_text(text, detect_format(path)):
+            if f.kind not in fail_on:
+                continue
+            if not f.validated:
+                report.rejected.append((rel, f))
+            elif f.line in suppressed or f.fingerprint in allowlist.fingerprints:
+                report.allowlisted += 1
+            else:
+                report.blocked.append((rel, f))
+    return report
+
+
+def _fmt(path: str, f: Finding) -> str:
+    col = f" column={f.column!r}" if f.column else ""
+    return f"{path}:{f.line}: {f.kind:<8} {f.redacted:<18} [{f.reason}]{col}"
+
+
+def print_text(report: Report, show_rejected: bool) -> None:
+    for path, f in report.blocked:
+        print(_fmt(path, f))
+    if show_rejected and report.rejected:
+        print("\n# rejected by validation (not blocking):")
+        for path, f in report.rejected:
+            print(_fmt(path, f))
+    for p in report.truncated:
+        print(f"pii-scan: warning: {p} larger than limit; only the first part was scanned", file=sys.stderr)
+
+    summary = (
+        f"pii-scan: {report.files_scanned} file(s) scanned, {len(report.blocked)} blocking finding(s), "
+        f"{len(report.rejected)} rejected candidate(s), {report.allowlisted} allowlisted"
+    )
+    print(summary, file=sys.stderr)
+    if report.blocked:
+        print(
+            "\nReal-looking Indian PII found. This commit/build is blocked.\n"
+            "  - Test data: use values that fail validation (python -m pii_core.fixtures prints some)\n"
+            f"  - Reviewed synthetic value: add '{SUPPRESS_MARKER}' on that line,\n"
+            "    or `pii-scan --fingerprint <value>` and add the sha256 to .pii-allowlist\n"
+            "  - If this is REAL customer data: remove it, purge it from git history,\n"
+            "    and tell the security team.",
+            file=sys.stderr,
+        )
+
+
+def print_json(report: Report) -> None:
+    print(
+        json.dumps(
+            {
+                "blocked": [{"path": p, **f.to_dict()} for p, f in report.blocked],
+                "rejected": [{"path": p, **f.to_dict()} for p, f in report.rejected],
+                "files_scanned": report.files_scanned,
+                "skipped_binary": report.skipped_binary,
+                "truncated": report.truncated,
+                "allowlisted": report.allowlisted,
+            },
+            indent=2,
+        )
+    )
+
+
+def print_fingerprints(value: str) -> int:
+    # Prefix with a keyword so bare 10-digit mobiles get context.
+    findings = scan_text(f"mobile {value}")
+    if not findings:
+        print("pii-scan: no Aadhaar/PAN/mobile/IFSC candidate found in that value", file=sys.stderr)
+        return 2
+    for f in findings:
+        print(f"sha256:{f.fingerprint}  # {f.kind} {f.redacted}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+
+
+def _kinds(value: str) -> frozenset[str]:
+    kinds = frozenset(k.strip() for k in value.split(",") if k.strip())
+    bad = kinds - set(KINDS)
+    if bad or not kinds:
+        raise argparse.ArgumentTypeError(f"kinds must be a subset of {','.join(KINDS)}")
+    return kinds
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="pii-scan",
+        description="Block real-looking Indian PII (Aadhaar/PAN/mobile) in commits and CI.",
+    )
+    src = p.add_mutually_exclusive_group()
+    src.add_argument("--staged", action="store_true", help="scan files staged in git (reads the index)")
+    src.add_argument("--all", action="store_true", help="scan every git-tracked file")
+    src.add_argument("--fingerprint", metavar="VALUE", help="print allowlist fingerprint(s) for a synthetic value")
+    p.add_argument("paths", nargs="*", help="files or directories to scan")
+    p.add_argument("--allowlist", default=DEFAULT_ALLOWLIST, help=f"allowlist file (default {DEFAULT_ALLOWLIST})")
+    p.add_argument(
+        "--fail-on",
+        type=_kinds,
+        default=DEFAULT_TRIGGER_KINDS,
+        help="comma-separated kinds that fail the scan (default aadhaar,pan,mobile)",
+    )
+    p.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="per-file scan limit")
+    p.add_argument("--format", choices=("text", "json"), default="text")
+    p.add_argument("--show-rejected", action="store_true", help="also list candidates rejected by validation")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    if args.fingerprint is not None:
+        return print_fingerprints(args.fingerprint)
+
+    if args.staged:
+        sources: Iterator[Source] = staged_sources()
+    elif args.all:
+        sources = tracked_sources()
+    elif args.paths:
+        sources = path_sources(args.paths)
+    else:
+        build_parser().print_usage(sys.stderr)
+        print("pii-scan: give paths, --staged or --all", file=sys.stderr)
+        return 2
+
+    allowlist = Allowlist.load(Path(args.allowlist))
+    report = scan_sources(sources, fail_on=args.fail_on, allowlist=allowlist, max_bytes=args.max_bytes)
+    if args.format == "json":
+        print_json(report)
+    else:
+        print_text(report, args.show_rejected)
+    return 1 if report.blocked else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
