@@ -116,14 +116,21 @@ def _display(path: str) -> str:
         return path.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def staged_sources() -> Iterator[Source]:
+def repo_root() -> str:
+    """The top of the working tree. --staged and --all run git from here, so
+    they cover the whole repository wherever pii-scan is started, and a
+    diff.relative setting can't narrow them to the current directory."""
+    return _git("rev-parse", "--show-toplevel").decode("utf-8", errors="surrogateescape").rstrip("\n")
+
+
+def staged_sources(root: str) -> Iterator[Source]:
     """Read staged content from the index (not the working tree), so a plain
     git hook scans exactly what's about to be committed.
 
     Blobs are read by object id rather than by `:<path>`, so a file named like
     git revision syntax (`1:notes.txt`) can't be misread. Submodule entries
     are skipped: they have no content in this repository."""
-    fields = _git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMRT").split(b"\0")
+    fields = _git("-C", root, "diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMRT").split(b"\0")
     i = 0
     while i < len(fields):
         meta = fields[i]
@@ -138,13 +145,14 @@ def staged_sources() -> Iterator[Source]:
         i += 1 + n_paths
         if new_mode == _GITLINK_MODE or not new_id.strip("0"):
             continue
-        yield path, (lambda oid=new_id: _git("cat-file", "blob", oid))
+        yield path, (lambda oid=new_id: _git("-C", root, "cat-file", "blob", oid))
 
 
-def tracked_sources() -> Iterator[Source]:
-    for path in _split_z(_git("ls-files", "-z")):
-        if os.path.isfile(path):
-            yield path, (lambda p=path: Path(p).read_bytes())
+def tracked_sources(root: str) -> Iterator[Source]:
+    for path in _split_z(_git("-C", root, "ls-files", "-z")):
+        full = Path(root, path)
+        if full.is_file():
+            yield path, (lambda f=full: f.read_bytes())
 
 
 def path_sources(paths: list[str]) -> Iterator[Source]:
@@ -299,7 +307,11 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument("--all", action="store_true", help="scan every git-tracked file")
     src.add_argument("--fingerprint", metavar="VALUE", help="print allowlist fingerprint(s) for a synthetic value")
     p.add_argument("paths", nargs="*", help="files or directories to scan")
-    p.add_argument("--allowlist", default=DEFAULT_ALLOWLIST, help=f"allowlist file (default {DEFAULT_ALLOWLIST})")
+    p.add_argument(
+        "--allowlist",
+        help=f"allowlist file (default: {DEFAULT_ALLOWLIST} at the top of the repo for --staged/--all, "
+        "else in the current directory)",
+    )
     p.add_argument(
         "--fail-on",
         type=_kinds,
@@ -318,10 +330,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.fingerprint is not None:
         return print_fingerprints(args.fingerprint)
 
-    if args.staged:
-        sources: Iterator[Source] = staged_sources()
-    elif args.all:
-        sources = tracked_sources()
+    default_allowlist = Path(DEFAULT_ALLOWLIST)
+    if args.staged or args.all:
+        root = repo_root()
+        sources: Iterator[Source] = staged_sources(root) if args.staged else tracked_sources(root)
+        default_allowlist = Path(root, DEFAULT_ALLOWLIST)
     elif args.paths:
         sources = path_sources(args.paths)
     else:
@@ -329,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         print("pii-scan: give paths, --staged or --all", file=sys.stderr)
         return 2
 
-    allowlist = Allowlist.load(Path(args.allowlist))
+    allowlist = Allowlist.load(Path(args.allowlist) if args.allowlist else default_allowlist)
     report = scan_sources(sources, fail_on=args.fail_on, allowlist=allowlist, max_bytes=args.max_bytes)
     if args.format == "json":
         print_json(report)

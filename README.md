@@ -230,10 +230,10 @@ pii-scan --fingerprint "<v>"   # sha256 line for .pii-allowlist
 | Option | Default | What it does |
 |---|---|---|
 | `paths…` | | Files or directories to scan. |
-| `--staged` | | Scan staged files from the git index. Use in a pre-commit hook. |
-| `--all` | | Scan every git-tracked file. Use in CI. |
+| `--staged` | | Scan staged files from the git index. Use in a pre-commit hook. Covers the whole repository, even when run from a subdirectory. |
+| `--all` | | Scan every git-tracked file. Use in CI. Covers the whole repository, even when run from a subdirectory. |
 | `--fingerprint VALUE` | | Print the `sha256:` allowlist line(s) for a synthetic value, then exit. |
-| `--allowlist FILE` | `.pii-allowlist` | Where to read reviewed exceptions from. A missing file is fine. |
+| `--allowlist FILE` | `.pii-allowlist` | Where to read reviewed exceptions from. A missing file is fine. With `--staged` or `--all` the default is the one at the top of the repository; with paths, the one in the current directory. |
 | `--fail-on KINDS` | `aadhaar,pan,mobile` | Comma-separated kinds that block. Add `ifsc` to block IFSC codes too. |
 | `--max-bytes N` | `10485760` (10 MB) | Per-file scan limit. Larger files are scanned up to the limit, with a warning. |
 | `--format text\|json` | `text` | Human-readable or JSON output. |

@@ -255,7 +255,7 @@ def test_staged_outside_a_git_repo_is_exit_2(repo, capsys, monkeypatch):
     with pytest.raises(SystemExit) as e:
         cli.main(["--staged"])
     assert e.value.code == 2
-    assert "pii-scan: git diff" in capsys.readouterr().err
+    assert "not a git repository" in capsys.readouterr().err
 
 
 def test_fingerprint_without_a_candidate_is_exit_2(repo, capsys):
@@ -292,3 +292,33 @@ def test_json_lists_skipped_and_truncated_files(repo, capsys, valid_aadhaar):
     assert data["files_scanned"] == 1
     assert data["blocked"] == data["rejected"] == []
     assert valid_aadhaar not in out
+
+
+@needs_git
+def test_all_from_a_subdirectory_scans_the_whole_repo(repo, capsys, git, valid_aadhaar, monkeypatch):
+    # `git ls-files` only lists the current directory, so this used to scan
+    # sub/ alone and pass.
+    (repo / "sub").mkdir()
+    (repo / "sub" / "x.txt").write_text("clean\n")
+    (repo / "top.txt").write_text(f"id {valid_aadhaar}\n")
+    git("add", ".")
+    monkeypatch.chdir(repo / "sub")
+    code, out, _ = run(capsys, "--all")
+    assert code == 1
+    assert [line.split(":")[0] for line in out.splitlines()] == ["top.txt"]
+
+
+@needs_git
+def test_staged_from_a_subdirectory_covers_the_whole_index(repo, capsys, git, valid_aadhaar, monkeypatch):
+    # diff.relative=true limited `git diff --cached` to the current directory,
+    # and the root .pii-allowlist wasn't found from a subdirectory.
+    (repo / "sub").mkdir()
+    (repo / "top.txt").write_text(f"id {valid_aadhaar}\n")
+    (repo / "reviewed.txt").write_text(f"id {valid_aadhaar}\n")
+    (repo / ".pii-allowlist").write_text("path:reviewed.txt\n")
+    git("config", "diff.relative", "true")
+    git("add", ".")
+    monkeypatch.chdir(repo / "sub")
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert [line.split(":")[0] for line in out.splitlines()] == ["top.txt"]
