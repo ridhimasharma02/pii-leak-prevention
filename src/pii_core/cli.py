@@ -180,6 +180,8 @@ def tracked_sources(root: str) -> Iterator[Source]:
 
 
 def path_sources(paths: list[str]) -> Iterator[Source]:
+    """Regular files only. A named pipe (FIFO) would block the read forever,
+    and sockets and devices have no content of their own to scan."""
     for p in paths:
         root = Path(p)
         if root.is_file():
@@ -189,7 +191,10 @@ def path_sources(paths: list[str]) -> Iterator[Source]:
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
                 for name in sorted(filenames):
                     fp = Path(dirpath) / name
-                    yield str(fp), (lambda limit, f=fp: _read_head(f, limit))
+                    if fp.is_file():
+                        yield str(fp), (lambda limit, f=fp: _read_head(f, limit))
+        elif root.exists():
+            print(f"pii-scan: warning: {_display(p)} is not a regular file, skipping", file=sys.stderr)
         else:
             print(f"pii-scan: warning: {_display(p)} not found, skipping", file=sys.stderr)
 

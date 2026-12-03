@@ -354,3 +354,24 @@ def test_max_bytes_bounds_what_is_read_from_the_index(repo, capsys, git, valid_a
     assert code == 1 and "dump.sql:1: aadhaar" in out
     assert "dump.sql larger than limit" in err
     assert peak < 4, f"{peak:.0f} MiB held to scan 1 KiB"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this platform")
+def test_named_pipe_in_a_scanned_directory_does_not_hang(repo, valid_aadhaar):
+    # Opening a FIFO blocks until something writes to it, so walking a
+    # directory that held one used to hang the hook forever.
+    import sys
+    from pathlib import Path
+
+    (repo / "d").mkdir()
+    os.mkfifo(repo / "d" / "pipe")
+    (repo / "d" / "users.txt").write_text(f"id {valid_aadhaar}\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[1])}
+    for target in ("d", "d/pipe"):
+        r = subprocess.run(
+            [sys.executable, "-m", "pii_core.cli", target], capture_output=True, env=env, timeout=30
+        )
+        if target == "d":
+            assert r.returncode == 1 and b"users.txt:1: aadhaar" in r.stdout
+        else:
+            assert r.returncode == 0 and b"d/pipe is not a regular file" in r.stderr
