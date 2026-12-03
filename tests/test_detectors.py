@@ -187,6 +187,14 @@ def test_repr_and_dict_have_no_raw_value(valid_aadhaar):
     assert valid_aadhaar not in str(f.to_dict())
 
 
+def test_dict_has_no_fingerprint(valid_aadhaar):
+    # The hash of a 12-digit number can be reversed, so it stays out of
+    # anything meant to be logged. Allowlist matching uses f.fingerprint.
+    (f,) = scan_text(valid_aadhaar)
+    assert "fingerprint" not in f.to_dict()
+    assert f.fingerprint not in str(f.to_dict())
+
+
 def test_summary_counts(valid_aadhaar, bad_aadhaar):
     res = scan_bytes(f"{valid_aadhaar}\n{bad_aadhaar}\n".encode())
     assert res.summary() == {"aadhaar": {"confirmed": 1, "rejected": 1}}

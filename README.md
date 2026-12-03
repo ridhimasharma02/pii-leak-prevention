@@ -190,7 +190,7 @@ The same scanner on an invoice export and an application log. `--show-rejected` 
 
 ### 4. Machine-readable output for CI
 
-`--format json` gives the same findings for dashboards or archived build artefacts. It contains masked values, reasons and fingerprints, never the raw value:
+`--format json` gives the same findings for dashboards or archived build artefacts. It contains masked values and reasons, never the raw value or its fingerprint:
 
 ```json
 {
@@ -202,8 +202,7 @@ The same scanner on an invoice export and an application log. `--show-rejected` 
       "validated": true,
       "reason": "verhoeff-ok",
       "line": 2,
-      "column": "aadhaar",
-      "fingerprint": "86540fd3…"
+      "column": "aadhaar"
     }
   ],
   "rejected": [],
@@ -214,7 +213,9 @@ The same scanner on an invoice export and an application log. `--show-rejected` 
 }
 ```
 
-*Shortened: one finding shown, fingerprint truncated.*
+*Shortened: one finding shown.*
+
+There is no `fingerprint` field, in `blocked` or `rejected`. Fingerprints are unsalted SHA-256, and there are only about 4×10⁹ mobile numbers and 8×10¹⁰ valid Aadhaar numbers, so a GPU turns a fingerprint back into the number in seconds. A report that carried them would leak every value it masks. To allowlist a reviewed synthetic value, get its line from `pii-scan --fingerprint VALUE` ([see below](#test-data-that-wont-trip-the-gate)).
 
 ## Command reference
 
@@ -369,6 +370,8 @@ else:
 ```
 
 `Finding.value` holds the raw value and is hidden from `repr()`. Log `f.redacted`, never `f.value`.
+
+`f.to_dict()` returns the same masked fields as an entry in the JSON report (`kind`, `redacted`, `validated`, `reason`, `line`, `column`), so it is safe to log. It has no fingerprint. `f.fingerprint` is still there for matching `.pii-allowlist` entries, but treat it like `f.value`: it can be brute-forced back to the number, so never log or store it.
 
 ## Project layout
 

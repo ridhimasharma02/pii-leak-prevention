@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from pii_core import cli, synthetic
+from pii_core import cli, fingerprint, synthetic
 
 
 @pytest.fixture
@@ -97,6 +97,38 @@ def test_json_output(repo, capsys, valid_aadhaar):
     assert code == 1
     assert data["blocked"][0]["kind"] == "aadhaar"
     assert valid_aadhaar not in out
+
+
+def test_json_report_has_no_fingerprints(repo, capsys, rng, bad_aadhaar):
+    # An unsalted sha256 of a 10-digit mobile is brute-forced in seconds, so a
+    # fingerprint in an archived report gives the number back. Rejected
+    # candidates can be real numbers too (no phone word, a typo'd Aadhaar).
+    mobile = synthetic.mobile(rng)
+    (repo / "notes.txt").write_text(f"Customer mobile: +91 {mobile}\ninvoice {bad_aadhaar}\n")
+    code, out, _ = run(capsys, "notes.txt", "--format", "json")
+    data = json.loads(out)
+    assert code == 1
+    assert [e["kind"] for e in data["blocked"]] == ["mobile"]
+    assert [e["kind"] for e in data["rejected"]] == ["aadhaar"]
+    for entry in data["blocked"] + data["rejected"]:
+        assert "fingerprint" not in entry
+    for value in (mobile, bad_aadhaar):
+        assert value not in out
+        assert fingerprint(value) not in out
+
+
+def test_fingerprint_flag_still_allowlists_without_json_fingerprints(repo, capsys, rng):
+    # Allowlisting gets the hash from --fingerprint, never from a report.
+    mobile = synthetic.mobile(rng)
+    (repo / "notes.txt").write_text(f"Customer mobile: +91 {mobile}\n")
+    code, fp_out, _ = run(capsys, "--fingerprint", mobile)
+    assert code == 0
+    assert fp_out == f"sha256:{fingerprint(mobile)}  # mobile +91 XXXXXX{mobile[-4:]}\n"
+    (repo / ".pii-allowlist").write_text(fp_out)
+    code, out, _ = run(capsys, "notes.txt", "--format", "json")
+    data = json.loads(out)
+    assert code == 0
+    assert data["blocked"] == [] and data["allowlisted"] == 1
 
 
 def test_no_args_is_usage_error(repo, capsys):

@@ -16,7 +16,9 @@ mobile   10 digits starting 6-9. Accepted with a +91/0091/0 prefix, or when a
 ifsc     AAAA0XXXXXX bank branch code. Reported, but not a trigger by default:
          IFSC codes are public. They matter as context next to account numbers.
 
-Raw values never appear in repr() or to_dict(). Log `redacted` instead.
+Raw values never appear in repr() or to_dict(), and neither do fingerprints:
+an unsalted hash of a 10- or 12-digit number can be reversed in seconds.
+Log `redacted` instead.
 """
 
 from __future__ import annotations
@@ -99,9 +101,14 @@ class Finding:
 
     @property
     def fingerprint(self) -> str:
+        """For matching .pii-allowlist entries. Treat it like the raw value:
+        there are only about 4e9 mobile numbers and 8e10 valid Aadhaar
+        numbers, so a GPU recovers the value from this hash in seconds."""
         return fingerprint(self.value)
 
     def to_dict(self) -> dict:
+        """Masked fields only, safe to log or archive. No fingerprint: it
+        would give the raw value back to anyone who reads the report."""
         return {
             "kind": self.kind,
             "redacted": self.redacted,
@@ -109,7 +116,6 @@ class Finding:
             "reason": self.reason,
             "line": self.line,
             "column": self.column,
-            "fingerprint": self.fingerprint,
         }
 
 
