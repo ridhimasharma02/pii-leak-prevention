@@ -125,7 +125,7 @@ make demo-gate   # live commit-gate demo: 8 commits, checks each result
 | Command | What it does |
 |---|---|
 | `make venv` | Creates `.venv` and installs the package in editable mode with the dev extras. |
-| `make test` | Runs the test suite (130 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
+| `make test` | Runs the test suite (133 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
 | `make demo-gate` | Live commit-gate demo in a throwaway git repo (8 cases). Exits 0 only if all 8 behave as expected. |
 | `make demo` | Generates synthetic data in `demo/out/` and scans it: `customers.csv` blocks, `invoices.csv` passes. |
 | `make scan` | This repo's own source must pass its own gate. |
@@ -190,7 +190,7 @@ The same scanner on an invoice export and an application log. `--show-rejected` 
 
 ### 4. Machine-readable output for CI
 
-`--format json` gives the same findings for dashboards or archived build artefacts. It contains masked values, reasons and fingerprints, never the raw value:
+`--format json` gives the same findings for dashboards or archived build artefacts. It contains masked values and reasons, never the raw value or its fingerprint:
 
 ```json
 {
@@ -202,8 +202,7 @@ The same scanner on an invoice export and an application log. `--show-rejected` 
       "validated": true,
       "reason": "verhoeff-ok",
       "line": 2,
-      "column": "aadhaar",
-      "fingerprint": "86540fd3…"
+      "column": "aadhaar"
     }
   ],
   "rejected": [],
@@ -214,7 +213,9 @@ The same scanner on an invoice export and an application log. `--show-rejected` 
 }
 ```
 
-*Shortened: one finding shown, fingerprint truncated.*
+*Shortened: one finding shown.*
+
+There is no `fingerprint` field, in `blocked` or `rejected`. Fingerprints are unsalted SHA-256, and there are only about 4×10⁹ mobile numbers and 8×10¹⁰ valid Aadhaar numbers, so a GPU turns a fingerprint back into the number in seconds. A report that carried them would leak every value it masks. To allowlist a reviewed synthetic value, get its line from `pii-scan --fingerprint VALUE` ([see below](#test-data-that-wont-trip-the-gate)).
 
 ## Command reference
 
@@ -370,6 +371,8 @@ else:
 
 `Finding.value` holds the raw value and is hidden from `repr()`. Log `f.redacted`, never `f.value`.
 
+`f.to_dict()` returns the same masked fields as an entry in the JSON report (`kind`, `redacted`, `validated`, `reason`, `line`, `column`), so it is safe to log. It has no fingerprint. `f.fingerprint` is still there for matching `.pii-allowlist` entries, but treat it like `f.value`: it can be brute-forced back to the number, so never log or store it.
+
 ## Project layout
 
 ```
@@ -394,7 +397,7 @@ CHANGELOG.md           what changed in each release
 
 ```bash
 make venv    # once
-make test    # 130 tests
+make test    # 133 tests
 make scan    # the repo's own source must pass its own gate
 make demo-gate
 ```

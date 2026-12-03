@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- `--format json` and `Finding.to_dict()` no longer include `fingerprint`. It was an unsalted SHA-256 of the value, and a mobile number or Aadhaar can be brute-forced back from it in seconds, so an archived report leaked the numbers it masked. `pii-scan --fingerprint VALUE` and `sha256:` lines in `.pii-allowlist` work as before. JSON reports saved by 0.2.0 or earlier still hold reversible fingerprints: delete them or restrict who can read them.
+
 ## 0.2.0 (2026-12-03)
 
 Eighteen bug fixes, found by testing edge cases. Each fix has its own commit and regression test. The same kinds of values block and pass as before, except where noted below.
