@@ -101,7 +101,34 @@ def test_no_args_is_usage_error(repo, capsys):
     assert run(capsys)[0] == 2
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+
+
+@pytest.fixture
+def git(repo):
+    """Run git in the test repo with no user/system config. Returns stdout."""
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+
+    def g(*args, stdin: bytes | None = None) -> bytes:
+        return subprocess.run(["git", *args], check=True, capture_output=True, env=env, input=stdin).stdout
+
+    g("init", "-q")
+    return g
+
+
+def stage_blob(git, path: bytes, content: bytes, mode: str = "100644") -> None:
+    """Put `content` in the index at `path` without touching the working tree."""
+    oid = git("hash-object", "-w", "--stdin", stdin=content).strip()
+    git("update-index", "--add", "--cacheinfo", b"%s,%s,%s" % (mode.encode(), oid, path))
+
+
+@needs_git
 def test_staged_reads_index_not_worktree(repo, capsys, valid_aadhaar):
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     g = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, env=env)  # noqa: E731
@@ -114,3 +141,39 @@ def test_staged_reads_index_not_worktree(repo, capsys, valid_aadhaar):
     g("add", "seed.csv")
     assert run(capsys, "--staged")[0] == 0
     assert run(capsys, "--all")[0] == 0
+
+
+@needs_git
+def test_staged_skips_submodules(repo, capsys, git):
+    # A gitlink entry, as `git submodule add` creates. Its commit isn't in this
+    # repo, so there is nothing to read; it used to crash the hook.
+    git("update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",vendor/lib")
+    stage_blob(git, b"README.md", b"hello\n")
+    code, _, err = run(capsys, "--staged")
+    assert code == 0, err
+    assert "1 file(s) scanned" in err
+
+
+@needs_git
+def test_staged_file_named_like_a_revision(repo, capsys, git, valid_aadhaar):
+    # `git show :1:x` would mean "stage 1 of x"; blobs must be read by id.
+    stage_blob(git, b"1:x", f"aadhaar {valid_aadhaar}\n".encode())
+    stage_blob(git, b"x", b"clean\n")
+    code, out, err = run(capsys, "--staged")
+    assert code == 1, err
+    assert out.startswith("1:x:1: aadhaar")
+
+
+@needs_git
+def test_staged_rename_scans_the_new_path(repo, capsys, git, valid_aadhaar):
+    body = "".join(f"line {i}\n" for i in range(40))
+    (repo / "old.txt").write_text(body)
+    git("add", "old.txt")
+    git("commit", "-qm", "base")
+    git("mv", "old.txt", "new.txt")
+    (repo / "new.txt").write_text(body + f"aadhaar {valid_aadhaar}\n")
+    git("add", "new.txt")
+    assert b"R" in git("diff", "--cached", "--name-status")
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert out.startswith("new.txt:41: aadhaar")

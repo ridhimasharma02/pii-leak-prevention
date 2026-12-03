@@ -96,11 +96,32 @@ def _split_z(out: bytes) -> list[str]:
     return [p.decode("utf-8", errors="surrogateescape") for p in out.split(b"\0") if p]
 
 
+_GITLINK_MODE = "160000"  # a submodule: the commit it points to lives in another repo
+
+
 def staged_sources() -> Iterator[Source]:
     """Read staged content from the index (not the working tree), so a plain
-    git hook scans exactly what's about to be committed."""
-    for path in _split_z(_git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")):
-        yield path, (lambda p=path: _git("show", f":{p}"))
+    git hook scans exactly what's about to be committed.
+
+    Blobs are read by object id rather than by `:<path>`, so a file named like
+    git revision syntax (`1:notes.txt`) can't be misread. Submodule entries
+    are skipped: they have no content in this repository."""
+    fields = _git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMR").split(b"\0")
+    i = 0
+    while i < len(fields):
+        meta = fields[i]
+        if not meta.startswith(b":"):
+            i += 1
+            continue
+        # :<old mode> <new mode> <old id> <new id> <status>, then the path
+        # (renames and copies list the old path first, then the new one).
+        _, new_mode, _, new_id, status = meta[1:].decode("ascii").split()
+        n_paths = 2 if status[0] in "RC" else 1
+        path = fields[i + n_paths].decode("utf-8", errors="surrogateescape")
+        i += 1 + n_paths
+        if new_mode == _GITLINK_MODE or not new_id.strip("0"):
+            continue
+        yield path, (lambda oid=new_id: _git("cat-file", "blob", oid))
 
 
 def tracked_sources() -> Iterator[Source]:
