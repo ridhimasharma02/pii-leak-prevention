@@ -86,7 +86,7 @@ Every run goes through the same seven steps:
 |---|---|---|
 | 1 | **Pick the files** | `--staged` reads the *staged* version of each added, copied, modified, renamed or type-changed file straight from the git index, so it checks exactly what is about to be committed, even if the working copy differs. Submodule entries are skipped, since their content lives in another repository. `--all` scans every tracked file. Plain paths are walked recursively, skipping `.git`, `.venv`, `node_modules`, `__pycache__`, `dist`, `build` and similar folders. |
 | 2 | **Skip what isn't text** | UTF-8 is read directly; UTF-16 and UTF-32 text (such as Excel's "Unicode Text" export) is recognised by its byte-order mark. Anything else with a NUL byte in its first 8 KB is treated as binary and skipped (images, videos, archives). Files over 10 MB are scanned up to the limit, with a warning. |
-| 3 | **Find candidates** | A regex per kind finds anything *shaped* like an Aadhaar, PAN, mobile or IFSC. CSV and TSV files are read cell by cell, so a column header such as `mobile` counts as context for the values below it. Digits inside long hex strings (sha256 digests in lockfiles, git SHAs) are ignored. |
+| 3 | **Find candidates** | A regex per kind finds anything *shaped* like an Aadhaar, PAN, mobile or IFSC. CSV and TSV files are read cell by cell, so a column header such as `mobile` counts as context for the values below it. Digits inside long hex strings (sha256 digests in lockfiles, git SHAs) and digits that are part of a decimal number (`15.08491739245`, `605948586551.54`) are ignored. |
 | 4 | **Validate each candidate** | Each candidate must pass the rules in [What counts as PII](#what-counts-as-pii). Failures are kept as *rejected* (visible with `--show-rejected`) but never block. |
 | 5 | **Resolve overlaps** | One piece of text gives at most one finding. A validated match beats a rejected one, then Aadhaar > PAN > IFSC > mobile. For example, 12 digits starting with `91` are reported once, as an Aadhaar or as a phone number, never both. |
 | 6 | **Apply reviewed exceptions** | A line containing `pii-scan:allow`, a value whose fingerprint is in `.pii-allowlist`, or a file matching a `path:` glob there is not blocked. |
@@ -100,7 +100,7 @@ Every run goes through the same seven steps:
 |---|---|---|---|
 | **Aadhaar** | 12 digits, first digit 2-9. Optional grouping with one consistent separator (`2345 6789 0123`, `2345-6789-0123`). | **Verhoeff checksum** passes, and it isn't part of a longer number or a grouped card number such as `4111 1111 1111 1111`. | `XXXX XXXX 1234` (UIDAI's masked-Aadhaar format) |
 | **PAN** | 5 letters, 4 digits, 1 letter. | 4th letter is a real holder type, and the 4-digit serial isn't `0000`. | `XXXXXX123A` |
-| **Mobile** | 10 digits starting 6-9, optionally prefixed `+91`, `0091`, `91` or `0`. | Has a `+91`, `0091` or `0` prefix, **or** a phone word within 60 characters before it (`mobile`, `phone`, `contact`, `whatsapp`, `cell`, `telephone`, `msisdn`, `mob`, `ph`, `tel`, `mno`), **or** sits in a CSV column whose header contains one. | `+91 XXXXXX1234` |
+| **Mobile** | 10 digits starting 6-9, optionally prefixed `+91`, `0091`, `91` or `0`. | Has a `+91`, `0091` or `0` prefix, **or** a phone word within 60 characters before it (`mobile`, `phone`, `contact`, `whatsapp`, `cell`, `telephone`, `msisdn`, `mob`, `ph`, `tel`, `mno`), **or** sits in a CSV column whose header contains one. The word must start a word or a camelCase part: `customerPhone` counts, `smartphone` doesn't. | `+91 XXXXXX1234` |
 | **IFSC** | 4 letters, `0`, 6 letters or digits. | Structure only. IFSC codes are public, so the CLI ignores them unless you add `ifsc` to `--fail-on`. | `ABCD0XXXXXX` |
 
 **Why the Verhoeff checksum matters.** UIDAI uses the Verhoeff algorithm to compute the 12th digit of every Aadhaar. It catches every single-digit typo and every swap of two adjacent digits. A random 12-digit number has only a 1 in 10 chance of passing, so about 90% of Aadhaar-shaped noise is discarded before anyone sees it. The implementation is in [`src/pii_core/verhoeff.py`](src/pii_core/verhoeff.py).
@@ -125,7 +125,7 @@ make demo-gate   # live commit-gate demo: 8 commits, checks each result
 | Command | What it does |
 |---|---|
 | `make venv` | Creates `.venv` and installs the package in editable mode with the dev extras. |
-| `make test` | Runs the test suite (100 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
+| `make test` | Runs the test suite (129 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
 | `make demo-gate` | Live commit-gate demo in a throwaway git repo (8 cases). Exits 0 only if all 8 behave as expected. |
 | `make demo` | Generates synthetic data in `demo/out/` and scans it: `customers.csv` blocks, `invoices.csv` passes. |
 | `make scan` | This repo's own source must pass its own gate. |
@@ -230,12 +230,12 @@ pii-scan --fingerprint "<v>"   # sha256 line for .pii-allowlist
 | Option | Default | What it does |
 |---|---|---|
 | `paths…` | | Files or directories to scan. |
-| `--staged` | | Scan staged files from the git index. Use in a pre-commit hook. |
-| `--all` | | Scan every git-tracked file. Use in CI. |
+| `--staged` | | Scan staged files from the git index. Use in a pre-commit hook. Covers the whole repository, even when run from a subdirectory. |
+| `--all` | | Scan every git-tracked file. Use in CI. Covers the whole repository, even when run from a subdirectory. |
 | `--fingerprint VALUE` | | Print the `sha256:` allowlist line(s) for a synthetic value, then exit. |
-| `--allowlist FILE` | `.pii-allowlist` | Where to read reviewed exceptions from. A missing file is fine. |
+| `--allowlist FILE` | `.pii-allowlist` | Where to read reviewed exceptions from. A missing file is fine. With `--staged` or `--all` the default is the one at the top of the repository; with paths, the one in the current directory. |
 | `--fail-on KINDS` | `aadhaar,pan,mobile` | Comma-separated kinds that block. Add `ifsc` to block IFSC codes too. |
-| `--max-bytes N` | `10485760` (10 MB) | Per-file scan limit. Larger files are scanned up to the limit, with a warning. |
+| `--max-bytes N` | `10485760` (10 MB) | Per-file scan limit. Larger files are scanned up to the limit, with a warning. Only that much is read, so a huge file doesn't use more memory. |
 | `--format text\|json` | `text` | Human-readable or JSON output. |
 | `--show-rejected` | off | Also list candidates that failed validation (text format). |
 
@@ -393,7 +393,7 @@ tests/                 Verhoeff properties, detectors, CLI (incl. a real git sta
 
 ```bash
 make venv    # once
-make test    # 100 tests
+make test    # 129 tests
 make scan    # the repo's own source must pass its own gate
 make demo-gate
 ```

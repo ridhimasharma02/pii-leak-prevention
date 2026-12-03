@@ -83,7 +83,8 @@ class Report:
     allowlisted: int = 0
 
 
-Source = tuple[str, Callable[[], bytes]]
+# (path, load): load(limit) returns at most `limit` bytes of the content.
+Source = tuple[str, Callable[[int], bytes]]
 
 
 # --------------------------------------------------------------------------- #
@@ -98,6 +99,29 @@ def _git(*args: str) -> bytes:
         _fail("pii-scan: git not found")
     except subprocess.CalledProcessError as e:
         _fail(f"pii-scan: git {' '.join(args)} failed: {e.stderr.decode(errors='replace').strip()}")
+
+
+def _git_head(limit: int, *args: str) -> bytes:
+    """Run git and return at most `limit` bytes of its output, without
+    holding the rest in memory: a staged database dump can be gigabytes."""
+    try:
+        proc = subprocess.Popen(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        _fail("pii-scan: git not found")
+    with proc:
+        data = proc.stdout.read(limit)
+        if len(data) == limit:
+            proc.kill()  # enough read; the rest is never needed
+            return data
+        err = proc.stderr.read()
+    if proc.returncode:
+        _fail(f"pii-scan: git {' '.join(args)} failed: {err.decode(errors='replace').strip()}")
+    return data
+
+
+def _read_head(path: Path, limit: int) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(limit)
 
 
 def _split_z(out: bytes) -> list[str]:
@@ -116,14 +140,37 @@ def _display(path: str) -> str:
         return path.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def staged_sources() -> Iterator[Source]:
+def repo_root() -> str:
+    """The top of the working tree. --staged and --all run git from here, so
+    they cover the whole repository wherever pii-scan is started, and a
+    diff.relative setting can't narrow them to the current directory."""
+    return _git("rev-parse", "--show-toplevel").decode("utf-8", errors="surrogateescape").rstrip("\n")
+
+
+# C0 and C1 control characters, DEL, and the Unicode bidi controls that
+# reorder how text is shown ("Trojan Source").
+_UNPRINTABLE = {
+    c: f"\\x{c:02x}" if c <= 0xFF else f"\\u{c:04x}"
+    for c in [*range(0x20), 0x7F, *range(0x80, 0xA0), *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+}
+
+
+def _printable(text: str) -> str:
+    """Escape control characters before printing a file name, so a name
+    can't clear lines, move the cursor or start a fake report line on the
+    terminal. git quotes such names the same way. JSON output escapes them
+    itself."""
+    return text.translate(_UNPRINTABLE)
+
+
+def staged_sources(root: str) -> Iterator[Source]:
     """Read staged content from the index (not the working tree), so a plain
     git hook scans exactly what's about to be committed.
 
     Blobs are read by object id rather than by `:<path>`, so a file named like
     git revision syntax (`1:notes.txt`) can't be misread. Submodule entries
     are skipped: they have no content in this repository."""
-    fields = _git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMRT").split(b"\0")
+    fields = _git("-C", root, "diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMRT").split(b"\0")
     i = 0
     while i < len(fields):
         meta = fields[i]
@@ -138,28 +185,34 @@ def staged_sources() -> Iterator[Source]:
         i += 1 + n_paths
         if new_mode == _GITLINK_MODE or not new_id.strip("0"):
             continue
-        yield path, (lambda oid=new_id: _git("cat-file", "blob", oid))
+        yield path, (lambda limit, oid=new_id: _git_head(limit, "-C", root, "cat-file", "blob", oid))
 
 
-def tracked_sources() -> Iterator[Source]:
-    for path in _split_z(_git("ls-files", "-z")):
-        if os.path.isfile(path):
-            yield path, (lambda p=path: Path(p).read_bytes())
+def tracked_sources(root: str) -> Iterator[Source]:
+    for path in _split_z(_git("-C", root, "ls-files", "-z")):
+        full = Path(root, path)
+        if full.is_file():
+            yield path, (lambda limit, f=full: _read_head(f, limit))
 
 
 def path_sources(paths: list[str]) -> Iterator[Source]:
+    """Regular files only. A named pipe (FIFO) would block the read forever,
+    and sockets and devices have no content of their own to scan."""
     for p in paths:
         root = Path(p)
         if root.is_file():
-            yield str(root), (lambda r=root: r.read_bytes())
+            yield str(root), (lambda limit, r=root: _read_head(r, limit))
         elif root.is_dir():
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
                 for name in sorted(filenames):
                     fp = Path(dirpath) / name
-                    yield str(fp), (lambda f=fp: f.read_bytes())
+                    if fp.is_file():
+                        yield str(fp), (lambda limit, f=fp: _read_head(f, limit))
+        elif root.exists():
+            print(f"pii-scan: warning: {_printable(_display(p))} is not a regular file, skipping", file=sys.stderr)
         else:
-            print(f"pii-scan: warning: {_display(p)} not found, skipping", file=sys.stderr)
+            print(f"pii-scan: warning: {_printable(_display(p))} not found, skipping", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -180,9 +233,9 @@ def scan_sources(
         if allowlist.skips(rel):
             continue
         try:
-            data = load()
+            data = load(max_bytes + 1)  # one byte more says whether there is more
         except OSError as e:
-            print(f"pii-scan: warning: cannot read {rel}: {e}", file=sys.stderr)
+            print(f"pii-scan: warning: cannot read {_printable(rel)}: {_printable(str(e))}", file=sys.stderr)
             continue
         if len(data) > max_bytes:
             report.truncated.append(rel)
@@ -207,7 +260,7 @@ def scan_sources(
 
 def _fmt(path: str, f: Finding) -> str:
     col = f" column={f.column!r}" if f.column else ""
-    return f"{path}:{f.line}: {f.kind:<8} {f.redacted:<18} [{f.reason}]{col}"
+    return f"{_printable(path)}:{f.line}: {f.kind:<8} {f.redacted:<18} [{f.reason}]{col}"
 
 
 def print_text(report: Report, show_rejected: bool) -> None:
@@ -218,7 +271,7 @@ def print_text(report: Report, show_rejected: bool) -> None:
         for path, f in report.rejected:
             print(_fmt(path, f))
     for p in report.truncated:
-        print(f"pii-scan: warning: {p} larger than limit; only the first part was scanned", file=sys.stderr)
+        print(f"pii-scan: warning: {_printable(p)} larger than limit; only the first part was scanned", file=sys.stderr)
 
     summary = (
         f"pii-scan: {report.files_scanned} file(s) scanned, {len(report.blocked)} blocking finding(s), "
@@ -299,7 +352,11 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument("--all", action="store_true", help="scan every git-tracked file")
     src.add_argument("--fingerprint", metavar="VALUE", help="print allowlist fingerprint(s) for a synthetic value")
     p.add_argument("paths", nargs="*", help="files or directories to scan")
-    p.add_argument("--allowlist", default=DEFAULT_ALLOWLIST, help=f"allowlist file (default {DEFAULT_ALLOWLIST})")
+    p.add_argument(
+        "--allowlist",
+        help=f"allowlist file (default: {DEFAULT_ALLOWLIST} at the top of the repo for --staged/--all, "
+        "else in the current directory)",
+    )
     p.add_argument(
         "--fail-on",
         type=_kinds,
@@ -318,10 +375,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.fingerprint is not None:
         return print_fingerprints(args.fingerprint)
 
-    if args.staged:
-        sources: Iterator[Source] = staged_sources()
-    elif args.all:
-        sources = tracked_sources()
+    default_allowlist = Path(DEFAULT_ALLOWLIST)
+    if args.staged or args.all:
+        root = repo_root()
+        sources: Iterator[Source] = staged_sources(root) if args.staged else tracked_sources(root)
+        default_allowlist = Path(root, DEFAULT_ALLOWLIST)
     elif args.paths:
         sources = path_sources(args.paths)
     else:
@@ -329,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         print("pii-scan: give paths, --staged or --all", file=sys.stderr)
         return 2
 
-    allowlist = Allowlist.load(Path(args.allowlist))
+    allowlist = Allowlist.load(Path(args.allowlist) if args.allowlist else default_allowlist)
     report = scan_sources(sources, fail_on=args.fail_on, allowlist=allowlist, max_bytes=args.max_bytes)
     if args.format == "json":
         print_json(report)

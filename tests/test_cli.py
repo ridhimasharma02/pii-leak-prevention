@@ -255,7 +255,7 @@ def test_staged_outside_a_git_repo_is_exit_2(repo, capsys, monkeypatch):
     with pytest.raises(SystemExit) as e:
         cli.main(["--staged"])
     assert e.value.code == 2
-    assert "pii-scan: git diff" in capsys.readouterr().err
+    assert "not a git repository" in capsys.readouterr().err
 
 
 def test_fingerprint_without_a_candidate_is_exit_2(repo, capsys):
@@ -292,3 +292,119 @@ def test_json_lists_skipped_and_truncated_files(repo, capsys, valid_aadhaar):
     assert data["files_scanned"] == 1
     assert data["blocked"] == data["rejected"] == []
     assert valid_aadhaar not in out
+
+
+@needs_git
+def test_all_from_a_subdirectory_scans_the_whole_repo(repo, capsys, git, valid_aadhaar, monkeypatch):
+    # `git ls-files` only lists the current directory, so this used to scan
+    # sub/ alone and pass.
+    (repo / "sub").mkdir()
+    (repo / "sub" / "x.txt").write_text("clean\n")
+    (repo / "top.txt").write_text(f"id {valid_aadhaar}\n")
+    git("add", ".")
+    monkeypatch.chdir(repo / "sub")
+    code, out, _ = run(capsys, "--all")
+    assert code == 1
+    assert [line.split(":")[0] for line in out.splitlines()] == ["top.txt"]
+
+
+@needs_git
+def test_staged_from_a_subdirectory_covers_the_whole_index(repo, capsys, git, valid_aadhaar, monkeypatch):
+    # diff.relative=true limited `git diff --cached` to the current directory,
+    # and the root .pii-allowlist wasn't found from a subdirectory.
+    (repo / "sub").mkdir()
+    (repo / "top.txt").write_text(f"id {valid_aadhaar}\n")
+    (repo / "reviewed.txt").write_text(f"id {valid_aadhaar}\n")
+    (repo / ".pii-allowlist").write_text("path:reviewed.txt\n")
+    git("config", "diff.relative", "true")
+    git("add", ".")
+    monkeypatch.chdir(repo / "sub")
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert [line.split(":")[0] for line in out.splitlines()] == ["top.txt"]
+
+
+def _peak_mib(fn) -> float:
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        fn()
+        return tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+
+def test_max_bytes_bounds_what_is_read_from_disk(repo, capsys, valid_aadhaar):
+    # The whole file used to be read and then cut to --max-bytes, so a
+    # multi-gigabyte log or dump could exhaust memory in a pre-commit hook.
+    with open(repo / "huge.log", "wb") as f:
+        f.write(f"id {valid_aadhaar}\n".encode() + b"x" * 1000)
+        f.truncate(64 * 2**20)  # sparse: cheap to create
+    peak = _peak_mib(lambda: run(capsys, "huge.log", "--max-bytes", "1024"))
+    assert peak < 8, f"{peak:.0f} MiB held to scan 1 KiB"
+
+
+@needs_git
+def test_max_bytes_bounds_what_is_read_from_the_index(repo, capsys, git, valid_aadhaar):
+    stage_blob(git, b"dump.sql", f"id {valid_aadhaar}\n".encode() + b"x" * (16 * 2**20))
+    result = {}
+    peak = _peak_mib(lambda: result.update(r=run(capsys, "--staged", "--max-bytes", "1024")))
+    code, out, err = result["r"]
+    assert code == 1 and "dump.sql:1: aadhaar" in out
+    assert "dump.sql larger than limit" in err
+    assert peak < 4, f"{peak:.0f} MiB held to scan 1 KiB"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this platform")
+def test_named_pipe_in_a_scanned_directory_does_not_hang(repo, valid_aadhaar):
+    # Opening a FIFO blocks until something writes to it, so walking a
+    # directory that held one used to hang the hook forever.
+    import sys
+    from pathlib import Path
+
+    (repo / "d").mkdir()
+    os.mkfifo(repo / "d" / "pipe")
+    (repo / "d" / "users.txt").write_text(f"id {valid_aadhaar}\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[1])}
+    for target in ("d", "d/pipe"):
+        r = subprocess.run(
+            [sys.executable, "-m", "pii_core.cli", target], capture_output=True, env=env, timeout=30
+        )
+        if target == "d":
+            assert r.returncode == 1 and b"users.txt:1: aadhaar" in r.stdout
+        else:
+            assert r.returncode == 0 and b"d/pipe is not a regular file" in r.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names can't hold control characters")
+def test_control_characters_in_file_names_are_escaped(repo, capsys, valid_aadhaar):
+    # ESC [2K clears the line and CR returns to its start, so this name used
+    # to wipe its own report line off the terminal; a newline split it in two.
+    (repo / "d").mkdir()
+    for name in ("hidden\x1b[2K\rok.txt", "a\nb.txt"):
+        (repo / "d" / name).write_text(f"id {valid_aadhaar}\n")
+    code, out, err = run(capsys, "d", "--max-bytes", "8")
+    assert code == 0  # truncated to 8 bytes: only the warnings name the files
+    assert "d/hidden\\x1b[2K\\x0dok.txt larger than limit" in err
+    assert "d/a\\x0ab.txt larger than limit" in err
+
+    code, out, _ = run(capsys, "d")
+    assert code == 1
+    assert out.splitlines() == [
+        "d/a\\x0ab.txt:1: aadhaar  XXXX XXXX %s     [verhoeff-ok]" % valid_aadhaar[-4:],
+        "d/hidden\\x1b[2K\\x0dok.txt:1: aadhaar  XXXX XXXX %s     [verhoeff-ok]" % valid_aadhaar[-4:],
+    ]
+
+    code, out, _ = run(capsys, "d", "--format", "json")
+    assert [b["path"] for b in json.loads(out)["blocked"]] == ["d/a\nb.txt", "d/hidden\x1b[2K\rok.txt"]
+
+
+def test_pre_commit_hook_passes_utf16_files_to_pii_scan():
+    # pre-commit's `types: [text]` filter treats any file with a NUL byte in
+    # its first KB as binary, so UTF-16 exports never reached pii-scan.
+    from pathlib import Path
+
+    hooks = (Path(__file__).parents[1] / ".pre-commit-hooks.yaml").read_text()
+    types = [line.split(":", 1)[1].strip() for line in hooks.splitlines() if line.strip().startswith("types:")]
+    assert types == ["[file]"]

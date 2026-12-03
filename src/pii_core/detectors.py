@@ -47,8 +47,15 @@ _PAN_HOLDER_TYPES = frozenset("ABCFGHJLPT")
 _IFSC_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{4}0[A-Za-z0-9]{6}(?![A-Za-z0-9])")
 _MOBILE_RE = re.compile(r"(?<![\d+])(?:(\+91|0091|91|0)[ -]?)?([6-9]\d{4})[ -]?(\d{5})(?!\d)")
 _MOBILE_STRONG_PREFIXES = frozenset({"+91", "0091", "0"})
+# A phone word has to start a word: after a non-letter, or at a camelCase
+# hump (customerPhone, userMobile), but not inside one (smartphone,
+# MICROPHONE). The short forms must end a word the same way (phNo, mob_no),
+# so photo, telemetry and PHOTO don't count. (?-i:...) keeps the case test
+# case-sensitive inside the IGNORECASE pattern.
+_CAMEL_HUMP = r"(?<=(?-i:[a-z]))(?=(?-i:[A-Z]))"
 _MOBILE_CONTEXT_RE = re.compile(
-    r"(?<![a-z])(?:mobile|phone|contact|whatsapp|cell|telephone|msisdn|(?:mob|ph|tel|mno)(?![a-z]))",
+    rf"(?:(?<![a-z])|{_CAMEL_HUMP})"
+    rf"(?:mobile|phone|contact|whatsapp|cell|telephone|msisdn|(?:mob|ph|tel|mno)(?:(?![a-z])|{_CAMEL_HUMP}))",
     re.IGNORECASE,
 )
 _CONTEXT_WINDOW = 60
@@ -158,6 +165,20 @@ def _inside_hex_digest(seg: str, start: int, end: int) -> bool:
     )
 
 
+_DIGITS = frozenset("0123456789")
+
+
+def _part_of_decimal(seg: str, start: int, end: int) -> bool:
+    """True if the match is the whole or fractional part of a decimal number,
+    such as 15.08491739245 or 605948586551.54. Nobody writes an Aadhaar or a
+    phone number that way, but about 1 in 12 floats printed with 11 or 12
+    decimal places used to pass the checks. A full stop that ends a sentence
+    ("call 9876543210.") has no digit after it, so it still counts."""
+    return (start >= 2 and seg[start - 1] == "." and seg[start - 2] in _DIGITS) or (
+        seg[end : end + 1] == "." and seg[end + 1 : end + 2] in _DIGITS
+    )
+
+
 # (start, end, kind, normalised_value, validated, reason)
 _Cand = tuple[int, int, str, str, bool, str]
 
@@ -166,7 +187,7 @@ def _candidates(seg: str, header: str | None) -> list[_Cand]:
     out: list[_Cand] = []
 
     for m in _AADHAAR_RE.finditer(seg):
-        if _inside_hex_digest(seg, m.start(), m.end()):
+        if _inside_hex_digest(seg, m.start(), m.end()) or _part_of_decimal(seg, m.start(), m.end()):
             continue
         sep = m.group(2)
         if sep:
@@ -195,7 +216,7 @@ def _candidates(seg: str, header: str | None) -> list[_Cand]:
         out.append((m.start(), m.end(), IFSC, m.group(0).upper(), True, "ifsc-structure-ok"))
 
     for m in _MOBILE_RE.finditer(seg):
-        if _inside_hex_digest(seg, m.start(), m.end()):
+        if _inside_hex_digest(seg, m.start(), m.end()) or _part_of_decimal(seg, m.start(), m.end()):
             continue
         prefix = m.group(1)
         number = m.group(2) + m.group(3)
@@ -304,14 +325,18 @@ def _scan_delimited(text: str, delimiter: str) -> list[Finding]:
     candidates it is data (headerless file), not a header.
 
     A quoted cell can span lines, so each finding gets the physical line it
-    is on, not the line its record ends on."""
+    is on, not the line its record ends on. Blank lines before the header are
+    skipped, so they don't take its place."""
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     findings: list[Finding] = []
     header: list[str] | None = None
     record_end = 0
-    for idx, row in enumerate(reader):
+    first_row = True
+    for row in reader:
         lineno = record_end + 1  # the line this record starts on
         record_end = reader.line_num
+        if not any(cell.strip() for cell in row):
+            continue  # a blank line holds nothing to scan
         row_findings: list[Finding] = []
         for col, cell in enumerate(row):
             if cell and _HAS_DIGIT.search(cell):
@@ -321,9 +346,11 @@ def _scan_delimited(text: str, delimiter: str) -> list[Finding]:
                     for f in _scan_segment(cell, lineno, colname)
                 )
             lineno += _breaks(cell)
-        if idx == 0 and not row_findings:
-            header = [h.strip() for h in row]
-            continue
+        if first_row:
+            first_row = False
+            if not row_findings:
+                header = [h.strip() for h in row]
+                continue
         findings.extend(row_findings)
     return findings
 

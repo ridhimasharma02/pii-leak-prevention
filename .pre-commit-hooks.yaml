@@ -11,4 +11,6 @@
   description: Verhoeff-validated Aadhaar, PAN and Indian mobile detection for test data and seed files.
   entry: pii-scan
   language: python
-  types: [text]
+  # Not [text]: pre-commit calls any file with a NUL byte binary, which
+  # includes UTF-16 text. pii-scan tells text from binary itself.
+  types: [file]

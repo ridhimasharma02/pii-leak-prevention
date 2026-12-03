@@ -289,3 +289,60 @@ def test_csv_field_too_big_for_the_csv_module_falls_back_to_lines(valid_aadhaar)
     text = "name,notes\n" + "A," + "x" * 200_000 + "\n" + f"B,{valid_aadhaar}\n"
     findings = scan_text(text, "csv")
     assert [(f.kind, f.line, f.validated) for f in findings] == [("aadhaar", 3, True)]
+
+
+def test_decimal_numbers_are_not_pii():
+    # Floats printed with 11 or 12 decimal places, and 12-digit amounts with
+    # paise, used to pass as a 0-prefixed mobile or a Verhoeff-valid Aadhaar.
+    import random
+
+    r = random.Random(7)
+    values = [f"{r.uniform(0, 100):.11f}" for _ in range(3000)]
+    values += [f"{r.uniform(0, 100):.12f}" for _ in range(3000)]
+    values += [f"{r.uniform(2e11, 1e12):.2f}" for _ in range(3000)]
+    values += ["15.08491739245", "42.451918914251", "605948586551.54"]
+    assert [f for f in scan_text("\n".join(f"value: {v}" for v in values)) if f.validated] == []
+
+
+def test_a_full_stop_after_a_number_is_not_a_decimal(valid_aadhaar, rng):
+    mobile = synthetic.mobile(rng)
+    assert kinds(scan_text(f"Aadhaar {valid_aadhaar}.")) == [("aadhaar", "verhoeff-ok")]
+    assert kinds(scan_text(f"Call me on 0{mobile}. Thanks")) == [("mobile", "mobile-country-prefix")]
+    assert kinds(scan_text(f"Ph.{mobile}")) == [("mobile", "mobile-keyword-context")]
+
+
+CAMEL_PHONE_WORDS = ["customerPhone", "CustomerPhone", "userMobile", "emergencyContact", "custMobNo", "phNo", "homeTelNo"]
+NOT_PHONE_WORDS = ["smartphone", "SMARTPHONE", "microphone", "userPhoto", "PHOTO", "hotelNo", "telemetry"]
+
+
+@pytest.mark.parametrize("word", CAMEL_PHONE_WORDS)
+def test_camel_case_phone_words_are_context(word, rng):
+    # The README promises a column whose header contains a phone word counts;
+    # JSON fixtures and ORM models name it customerPhone, not customer_phone.
+    mobile = synthetic.mobile(rng)
+    assert kinds(scan_text(f'{{"{word}": "{mobile}"}}')) == [("mobile", "mobile-keyword-context")]
+    assert kinds(scan_text(f"id,{word}\n1,{mobile}\n", "csv")) == [("mobile", "mobile-keyword-context")]
+
+
+@pytest.mark.parametrize("word", NOT_PHONE_WORDS)
+def test_phone_words_inside_other_words_are_not_context(word, rng):
+    mobile = synthetic.mobile(rng)
+    assert kinds(scan_text(f'{{"{word}": "{mobile}"}}')) == []
+    assert kinds(scan_text(f"id,{word}\n1,{mobile}\n", "csv")) == []
+
+
+@pytest.mark.parametrize("lead", ["\n", "\r\n", "\n\n", ",,\n", " \n"])
+def test_blank_lines_before_a_csv_header_keep_its_context(lead, rng):
+    # A leading blank line used to become the "header", so the real header
+    # was read as data and the mobile column gave no context.
+    mobile = synthetic.mobile(rng)
+    text = f"{lead}name,mobile\nA,{mobile}\n"
+    (f,) = scan_text(text, "csv")
+    assert (f.kind, f.validated, f.column) == ("mobile", True, "mobile")
+    assert f.line == text.count("\n")
+
+
+def test_blank_lines_between_csv_rows_are_skipped(valid_aadhaar):
+    text = f"name,aadhaar\n\nA,{valid_aadhaar}\n\n"
+    (f,) = scan_text(text, "csv")
+    assert (f.line, f.column, f.validated) == (3, "aadhaar", True)
