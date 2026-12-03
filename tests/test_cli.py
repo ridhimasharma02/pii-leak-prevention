@@ -398,3 +398,13 @@ def test_control_characters_in_file_names_are_escaped(repo, capsys, valid_aadhaa
 
     code, out, _ = run(capsys, "d", "--format", "json")
     assert [b["path"] for b in json.loads(out)["blocked"]] == ["d/a\nb.txt", "d/hidden\x1b[2K\rok.txt"]
+
+
+def test_pre_commit_hook_passes_utf16_files_to_pii_scan():
+    # pre-commit's `types: [text]` filter treats any file with a NUL byte in
+    # its first KB as binary, so UTF-16 exports never reached pii-scan.
+    from pathlib import Path
+
+    hooks = (Path(__file__).parents[1] / ".pre-commit-hooks.yaml").read_text()
+    types = [line.split(":", 1)[1].strip() for line in hooks.splitlines() if line.strip().startswith("types:")]
+    assert types == ["[file]"]
