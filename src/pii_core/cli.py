@@ -106,7 +106,7 @@ def staged_sources() -> Iterator[Source]:
     Blobs are read by object id rather than by `:<path>`, so a file named like
     git revision syntax (`1:notes.txt`) can't be misread. Submodule entries
     are skipped: they have no content in this repository."""
-    fields = _git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMR").split(b"\0")
+    fields = _git("diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=ACMRT").split(b"\0")
     i = 0
     while i < len(fields):
         meta = fields[i]

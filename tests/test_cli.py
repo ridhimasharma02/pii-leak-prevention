@@ -177,3 +177,16 @@ def test_staged_rename_scans_the_new_path(repo, capsys, git, valid_aadhaar):
     code, out, _ = run(capsys, "--staged")
     assert code == 1
     assert out.startswith("new.txt:41: aadhaar")
+
+
+@needs_git
+def test_staged_type_change_is_scanned(repo, capsys, git, valid_aadhaar):
+    # A symlink replaced by a regular file shows up as a type change (T), not
+    # a modification (M). It used to be skipped, so PII could get through.
+    stage_blob(git, b"config", b"config.example", mode="120000")
+    git("commit", "-qm", "symlink")
+    stage_blob(git, b"config", f"aadhaar {valid_aadhaar}\n".encode())
+    assert git("diff", "--cached", "--name-status").startswith(b"T")
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert out.startswith("config:1: aadhaar")

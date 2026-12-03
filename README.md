@@ -84,7 +84,7 @@ Every run goes through the same seven steps:
 
 | # | Step | What happens |
 |---|---|---|
-| 1 | **Pick the files** | `--staged` reads the *staged* version of each added, copied, modified or renamed file straight from the git index (`git show :path`), so it checks exactly what is about to be committed, even if the working copy differs. `--all` scans every tracked file. Plain paths are walked recursively, skipping `.git`, `.venv`, `node_modules`, `__pycache__`, `dist`, `build` and similar folders. |
+| 1 | **Pick the files** | `--staged` reads the *staged* version of each added, copied, modified, renamed or type-changed file straight from the git index, so it checks exactly what is about to be committed, even if the working copy differs. Submodule entries are skipped, since their content lives in another repository. `--all` scans every tracked file. Plain paths are walked recursively, skipping `.git`, `.venv`, `node_modules`, `__pycache__`, `dist`, `build` and similar folders. |
 | 2 | **Skip what isn't text** | A file with a NUL byte in its first 8 KB is treated as binary and skipped (images, videos, archives). Files over 10 MB are scanned up to the limit, with a warning. |
 | 3 | **Find candidates** | A regex per kind finds anything *shaped* like an Aadhaar, PAN, mobile or IFSC. CSV and TSV files are read cell by cell, so a column header such as `mobile` counts as context for the values below it. |
 | 4 | **Validate each candidate** | Each candidate must pass the rules in [What counts as PII](#what-counts-as-pii). Failures are kept as *rejected* (visible with `--show-rejected`) but never block. |
