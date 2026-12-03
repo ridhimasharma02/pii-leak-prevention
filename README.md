@@ -1,5 +1,6 @@
 # PII Leak Prevention: Aadhaar, PAN and mobile numbers
 
+[![ci](https://github.com/ridhimasharma02/pii-leak-prevention/actions/workflows/ci.yml/badge.svg)](https://github.com/ridhimasharma02/pii-leak-prevention/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Finds real-looking Indian personal data in files and stops it from being committed or shipped.
@@ -44,6 +45,7 @@ src/pii_core/          detection library (no dependencies)
 ci/                    git hook, GitHub Actions / Bitbucket Pipelines / Jenkins examples
 demo/                  synthetic data generator, live commit-gate demo
 tests/                 Verhoeff properties, detectors, CLI (incl. a real git staged-commit test)
+.github/workflows/     this repo's own CI: tests, self-scan, gate demo
 ```
 
 ## Quick start
