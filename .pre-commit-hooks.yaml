@@ -3,7 +3,7 @@
 #   # .pre-commit-config.yaml in the consuming repo
 #   repos:
 #     - repo: https://github.com/ridhimasharma02/pii-leak-prevention
-#       rev: v0.1.0
+#       rev: v0.2.0
 #       hooks:
 #         - id: pii-scan
 - id: pii-scan
