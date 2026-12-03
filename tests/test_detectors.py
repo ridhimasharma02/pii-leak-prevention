@@ -289,3 +289,23 @@ def test_csv_field_too_big_for_the_csv_module_falls_back_to_lines(valid_aadhaar)
     text = "name,notes\n" + "A," + "x" * 200_000 + "\n" + f"B,{valid_aadhaar}\n"
     findings = scan_text(text, "csv")
     assert [(f.kind, f.line, f.validated) for f in findings] == [("aadhaar", 3, True)]
+
+
+def test_decimal_numbers_are_not_pii():
+    # Floats printed with 11 or 12 decimal places, and 12-digit amounts with
+    # paise, used to pass as a 0-prefixed mobile or a Verhoeff-valid Aadhaar.
+    import random
+
+    r = random.Random(7)
+    values = [f"{r.uniform(0, 100):.11f}" for _ in range(3000)]
+    values += [f"{r.uniform(0, 100):.12f}" for _ in range(3000)]
+    values += [f"{r.uniform(2e11, 1e12):.2f}" for _ in range(3000)]
+    values += ["15.08491739245", "42.451918914251", "605948586551.54"]
+    assert [f for f in scan_text("\n".join(f"value: {v}" for v in values)) if f.validated] == []
+
+
+def test_a_full_stop_after_a_number_is_not_a_decimal(valid_aadhaar, rng):
+    mobile = synthetic.mobile(rng)
+    assert kinds(scan_text(f"Aadhaar {valid_aadhaar}.")) == [("aadhaar", "verhoeff-ok")]
+    assert kinds(scan_text(f"Call me on 0{mobile}. Thanks")) == [("mobile", "mobile-country-prefix")]
+    assert kinds(scan_text(f"Ph.{mobile}")) == [("mobile", "mobile-keyword-context")]
