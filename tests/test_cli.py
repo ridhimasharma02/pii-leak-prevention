@@ -190,3 +190,15 @@ def test_staged_type_change_is_scanned(repo, capsys, git, valid_aadhaar):
     code, out, _ = run(capsys, "--staged")
     assert code == 1
     assert out.startswith("config:1: aadhaar")
+
+
+@needs_git
+def test_file_name_that_is_not_utf8(repo, capsys, git, valid_aadhaar):
+    # Linux allows any bytes in a file name. Printing one used to raise
+    # UnicodeEncodeError, so the hook crashed instead of reporting.
+    stage_blob(git, b"bad\xff.txt", f"aadhaar {valid_aadhaar}\n".encode())
+    code, out, _ = run(capsys, "--staged")
+    assert code == 1
+    assert out.startswith("bad\\xff.txt:1: aadhaar")
+    code, out, _ = run(capsys, "--staged", "--format", "json")
+    assert json.loads(out)["blocked"][0]["path"] == "bad\\xff.txt"

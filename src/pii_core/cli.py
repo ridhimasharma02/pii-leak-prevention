@@ -99,6 +99,15 @@ def _split_z(out: bytes) -> list[str]:
 _GITLINK_MODE = "160000"  # a submodule: the commit it points to lives in another repo
 
 
+def _display(path: str) -> str:
+    """File names from the filesystem or git keep bytes that aren't valid
+    UTF-8 as surrogate escapes, which crash print(). Show them as \\xNN."""
+    try:
+        return path.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    except UnicodeEncodeError:
+        return path.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def staged_sources() -> Iterator[Source]:
     """Read staged content from the index (not the working tree), so a plain
     git hook scans exactly what's about to be committed.
@@ -142,7 +151,7 @@ def path_sources(paths: list[str]) -> Iterator[Source]:
                     fp = Path(dirpath) / name
                     yield str(fp), (lambda f=fp: f.read_bytes())
         else:
-            print(f"pii-scan: warning: {p} not found, skipping", file=sys.stderr)
+            print(f"pii-scan: warning: {_display(p)} not found, skipping", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -159,13 +168,13 @@ def scan_sources(
 ) -> Report:
     report = Report()
     for path, load in sources:
-        rel = path.replace(os.sep, "/")
+        rel = _display(path.replace(os.sep, "/"))
         if allowlist.skips(rel):
             continue
         try:
             data = load()
         except OSError as e:
-            print(f"pii-scan: warning: cannot read {path}: {e}", file=sys.stderr)
+            print(f"pii-scan: warning: cannot read {rel}: {e}", file=sys.stderr)
             continue
         if len(data) > max_bytes:
             report.truncated.append(rel)
