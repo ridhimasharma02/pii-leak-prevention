@@ -3,7 +3,7 @@
 # staged, read from the git index.
 #
 # Install in a repo:
-#   pip install "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.1.0"
+#   pip install "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.2.0"
 #   cp ci/git-hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 #
 # Bypass in an emergency with `git commit --no-verify`. CI runs the same

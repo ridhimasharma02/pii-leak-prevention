@@ -125,7 +125,7 @@ make demo-gate   # live commit-gate demo: 8 commits, checks each result
 | Command | What it does |
 |---|---|
 | `make venv` | Creates `.venv` and installs the package in editable mode with the dev extras. |
-| `make test` | Runs the test suite (129 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
+| `make test` | Runs the test suite (130 tests: Verhoeff properties, detectors and the CLI, including `--staged` reading a real git index). |
 | `make demo-gate` | Live commit-gate demo in a throwaway git repo (8 cases). Exits 0 only if all 8 behave as expected. |
 | `make demo` | Generates synthetic data in `demo/out/` and scans it: `customers.csv` blocks, `invoices.csv` passes. |
 | `make scan` | This repo's own source must pass its own gate. |
@@ -270,7 +270,7 @@ In text mode, findings go to stdout and the summary and help text go to stderr.
 Install the scanner from this repo (pinned to a release tag):
 
 ```bash
-pip install "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.1.0"
+pip install "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.2.0"
 ```
 
 Then pick where it runs. Use the commit hook **and** CI: the hook gives instant feedback, and CI catches anyone who skipped the hook.
@@ -282,7 +282,7 @@ Then pick where it runs. Use the commit hook **and** CI: the hook gives instant 
 ```yaml
 repos:
   - repo: https://github.com/ridhimasharma02/pii-leak-prevention
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: pii-scan
 ```
@@ -387,13 +387,14 @@ tests/                 Verhoeff properties, detectors, CLI (incl. a real git sta
 .github/workflows/     this repo's own CI: tests, self-scan, gate demo
 .pre-commit-hooks.yaml lets other repos use this as a pre-commit hook
 .pii-allowlist         reviewed exceptions (empty here)
+CHANGELOG.md           what changed in each release
 ```
 
 ## Development
 
 ```bash
 make venv    # once
-make test    # 129 tests
+make test    # 130 tests
 make scan    # the repo's own source must pass its own gate
 make demo-gate
 ```

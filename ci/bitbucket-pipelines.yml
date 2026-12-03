@@ -9,7 +9,7 @@ definitions:
         name: PII gate (Aadhaar / PAN / mobile)
         image: python:3.12-slim
         script:
-          - pip install -q "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.1.0"
+          - pip install -q "pii-core @ git+https://github.com/ridhimasharma02/pii-leak-prevention@v0.2.0"
           - pii-scan . --format text
 
 pipelines:

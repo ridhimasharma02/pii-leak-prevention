@@ -408,3 +408,21 @@ def test_pre_commit_hook_passes_utf16_files_to_pii_scan():
     hooks = (Path(__file__).parents[1] / ".pre-commit-hooks.yaml").read_text()
     types = [line.split(":", 1)[1].strip() for line in hooks.splitlines() if line.strip().startswith("types:")]
     assert types == ["[file]"]
+
+
+def test_version_and_install_pins_agree():
+    # The README and CI templates tell people to install a tagged release.
+    # If they lag behind the package version, new users get old code.
+    import re
+    from pathlib import Path
+
+    import pii_core
+
+    root = Path(__file__).parents[1]
+    pyproject = (root / "pyproject.toml").read_text()
+    assert re.search(r'^version = "([^"]+)"', pyproject, re.M).group(1) == pii_core.__version__
+    files = ["README.md", ".pre-commit-hooks.yaml", "ci/git-hooks/pre-commit", "ci/github-actions-pii-gate.yml",
+             "ci/bitbucket-pipelines.yml", "ci/Jenkinsfile.pii-gate"]
+    pins = {f: re.findall(r"(?:pii-leak-prevention@|rev: )v(\d+\.\d+\.\d+)", (root / f).read_text()) for f in files}
+    assert all(pins.values()), pins
+    assert {v for vs in pins.values() for v in vs} == {pii_core.__version__}, pins
