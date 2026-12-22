@@ -49,6 +49,7 @@ Simple regex scanners treat every 12-digit invoice number, order ID or timestamp
 - [Project layout](#project-layout)
 - [Development](#development)
 - [DPDP Act 2023](#dpdp-act-2023-engineering-view-not-legal-advice)
+- [What we learned](#what-we-learned)
 - [Known limits](#known-limits)
 
 ## The problem
@@ -409,6 +410,10 @@ CI runs the same steps on Python 3.10 and 3.13 for every push to `main` and ever
 | Obligation | What this provides |
 |---|---|
 | s.8(5): reasonable security safeguards to prevent a personal data breach | Stops real-looking personal data leaking through repos, test fixtures and seed files, and keeps scan reports masked. |
+
+## What we learned
+
+The most exciting moment was catching our own scanner leaking data, through the unsalted SHA-256 fingerprints in its JSON reports. A mobile number has only about 4 billion possible values, so a small C program recovered a synthetic one from its fingerprint in 52 seconds on a laptop. We removed fingerprints from the reports, and learned that the best test of a security claim is to attack it yourself.
 
 ## Known limits
 
